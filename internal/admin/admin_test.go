@@ -96,3 +96,24 @@ func TestCreateRiderAndSetPassword(t *testing.T) {
 		t.Fatal("unknown phone accepted")
 	}
 }
+
+func TestCreateMerchant_CreatesOnceRejectsEmpty(t *testing.T) {
+	e := testkit.New(t)
+	ctx := context.Background()
+	id, err := admin.CreateMerchant(ctx, e.Pool, "Fresh Shop")
+	if err != nil || id == "" {
+		t.Fatalf("create: %q %v", id, err)
+	}
+	again, err := admin.CreateMerchant(ctx, e.Pool, "Fresh Shop")
+	if err != nil || again != id {
+		t.Fatalf("second call: %q %v, want %q", again, err, id)
+	}
+	if n := e.Count(`select count(*) from merchants`); n != 1 {
+		t.Fatalf("merchants = %d", n)
+	}
+	for _, bad := range []string{"", "   ", strings.Repeat("x", 101)} {
+		if _, err := admin.CreateMerchant(ctx, e.Pool, bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}

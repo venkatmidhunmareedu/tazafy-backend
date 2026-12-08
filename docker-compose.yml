@@ -1,0 +1,55 @@
+# Postgres + API. The API container applies migrations on start.
+# No reverse proxy here: Dokploy (Traefik) or your own proxy routes the domain to the api service on port 8080.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: tazafy
+      POSTGRES_USER: tazafy
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tazafy -d tazafy"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    logging: *logging
+
+  api:
+    build: .
+    environment:
+      DATABASE_URL: postgres://tazafy:${POSTGRES_PASSWORD}@db:5432/tazafy?sslmode=disable
+      PORT: "8080"
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+      GOOGLE_CLIENT_IDS: ${GOOGLE_CLIENT_IDS:-}
+      TRUST_PROXY: "true"
+      TZ: ${TZ:-Asia/Kolkata}
+      ACCESS_TOKEN_TTL: ${ACCESS_TOKEN_TTL:-15m}
+      REFRESH_TOKEN_TTL: ${REFRESH_TOKEN_TTL:-2160h}
+      ORDER_ACCEPT_TIMEOUT: ${ORDER_ACCEPT_TIMEOUT:-60m}
+      STRIKE_LIMIT: ${STRIKE_LIMIT:-3}
+      CODE_MAX_ATTEMPTS: ${CODE_MAX_ATTEMPTS:-5}
+    expose:
+      - "8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+    logging: *logging
+
+volumes:
+  pgdata:

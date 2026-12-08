@@ -1,0 +1,11 @@
+.git
+.claude
+.env*
+!.env*.example
+docs
+bin
+*.test
+*.out
+Dockerfile
+docker-compose.yml
+Caddyfile

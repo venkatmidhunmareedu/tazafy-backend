@@ -20,7 +20,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		log.Fatal("usage: admin list-merchants | create-staff | create-rider | set-password")
+		log.Fatal("usage: admin list-merchants | create-merchant --name | create-staff | create-rider | set-password")
 	}
 	cmd, args := os.Args[1], os.Args[2:]
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
@@ -48,6 +48,10 @@ func main() {
 		for _, m := range ms {
 			fmt.Printf("%s  %s\n", m.ID, m.Name)
 		}
+	case "create-merchant":
+		id, err := admin.CreateMerchant(ctx, pool, *name)
+		check(err)
+		fmt.Println(id)
 	case "create-staff":
 		check(admin.CreateStaff(ctx, pool, *phone, *name, *merchant, *role, readPassword()))
 		fmt.Println("ok")

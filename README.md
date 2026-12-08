@@ -12,7 +12,9 @@ Go 1.27+, Docker, make (Docker Compose is not needed).
 - `make seed` load the dev merchant and catalog (idempotent)
 - `make test` run tests against the local DB (they skip if `TEST_DATABASE_URL` is unset)
 - `make run` start the API (needs `JWT_SECRET`, see `.env.example`); `GET /healthz` pings the DB
-- `make admin ARGS="..."` staff admin CLI: `list-merchants`, `create-staff --phone --name --merchant-id --role owner|staff`, `create-rider --phone --name`, `set-password --phone` (password is read from stdin, min 10 chars)
+- `make admin ARGS="..."` staff admin CLI: `list-merchants`, `create-merchant --name`, `create-staff --phone --name --merchant-id --role owner|staff`, `create-rider --phone --name`, `set-password --phone` (password is read from stdin, min 10 chars)
+
+Production deploy: [docs/DEPLOY.md](docs/DEPLOY.md).
 
 Copy `.env.example` for config; every variable is documented there.
 

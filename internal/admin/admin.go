@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -26,6 +27,19 @@ func ListMerchants(ctx context.Context, pool *pgxpool.Pool) ([]Merchant, error) 
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Merchant])
+}
+
+// CreateMerchant creates a shop with default settings and returns its id. A shop with exactly this name is reused.
+func CreateMerchant(ctx context.Context, pool *pgxpool.Pool, name string) (string, error) {
+	if strings.TrimSpace(name) == "" || len(name) > 100 {
+		return "", errors.New("name must be 1 to 100 characters")
+	}
+	var id string
+	err := pool.QueryRow(ctx, `select id from merchants where name = $1 order by created_at, id limit 1`, name).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = pool.QueryRow(ctx, `insert into merchants (name) values ($1) returning id`, name).Scan(&id)
+	}
+	return id, err
 }
 
 func validate(phone, name string) error {
