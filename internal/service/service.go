@@ -1,0 +1,79 @@
+// Package service holds the business logic; every method talks to Postgres with parameterized SQL.
+package service
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/venkatmidhunmareedu/tazafy-backend/internal/auth"
+)
+
+// Error is a client-visible failure; the HTTP layer renders it as {"error":{code,message}}.
+type Error struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *Error) Error() string { return e.Code }
+
+func fail(status int, code, msg string) *Error { return &Error{status, code, msg} }
+
+var (
+	errNotFound = fail(http.StatusNotFound, "order_not_found", "Order not found.")
+	errMissing  = fail(http.StatusNotFound, "not_found", "Not found.")
+	phoneRe     = regexp.MustCompile(`^[6-9][0-9]{9}$`)
+)
+
+type Service struct {
+	Pool            *pgxpool.Pool
+	Tokens          auth.Tokens
+	Verifier        auth.Verifier
+	RefreshTokenTTL time.Duration
+	StrikeLimit     int    // default 3
+	CodeMaxAttempts int    // default 5
+	EventsChannel   string // default tazafy_orders
+}
+
+func (s *Service) channel() string {
+	if s.EventsChannel == "" {
+		return "tazafy_orders"
+	}
+	return s.EventsChannel
+}
+
+func (s *Service) strikeLimit() int { return cmp.Or(s.StrikeLimit, 3) }
+
+func (s *Service) codeMaxAttempts() int { return cmp.Or(s.CodeMaxAttempts, 5) }
+
+// tx runs fn in a transaction (commit on nil, rollback otherwise).
+func (s *Service) tx(ctx context.Context, fn func(pgx.Tx) error) error {
+	return pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{}, fn)
+}
+
+func isUnique(err error, constraint string) bool {
+	var pe *pgconn.PgError
+	return errors.As(err, &pe) && pe.Code == "23505" && (constraint == "" || pe.ConstraintName == constraint)
+}
+
+func trimLen(s string) (string, int) {
+	s = strings.TrimSpace(s)
+	return s, utf8.RuneCountInString(s)
+}
+
+func validPoint(lat, lng *float64) bool {
+	if (lat == nil) != (lng == nil) {
+		return false
+	}
+	return lat == nil || (*lat >= -90 && *lat <= 90 && *lng >= -180 && *lng <= 180)
+}
