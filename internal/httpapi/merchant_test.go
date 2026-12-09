@@ -84,8 +84,8 @@ func TestMerchantReject_AssignedDeliveryIsClosedButAcceptedOneBlocksIt(t *testin
 	f.ready(oid)
 	did := f.assign(oid)
 	f.act(oid, "reject", map[string]any{"reason": "changed mind"}) // only 'assigned': allowed
-	if f.dstatus(did) != "failed" {
-		t.Fatal("assigned delivery should be closed")
+	if f.dstatus(did) != "cancelled" {
+		t.Fatal("assigned delivery should be cancelled")
 	}
 
 	o2 := f.order(2) // the first order is cancelled, so the unknown customer may order again
@@ -480,4 +480,74 @@ func TestStaffRoleMayUseEveryMerchantRoute(t *testing.T) {
 	f.ok(st, b, 200)
 	st, b = f.e.Do("PATCH", "/v1/merchant/"+f.m+"/shop", staffTok, map[string]any{"is_open": true})
 	f.ok(st, b, 200)
+}
+
+func TestStatusTimestamps_SetAtEachTransition(t *testing.T) {
+	f := newShop(t)
+	oid := f.order(1)
+	set := func(table, col, id string) bool {
+		return f.e.Count(`select count(*) from `+table+` where id = $1 and `+col+` is not null`, id) == 1
+	}
+	if set("orders", "accepted_at", oid) {
+		t.Fatal("accepted_at set before accept")
+	}
+	f.act(oid, "accept", map[string]any{})
+	f.act(oid, "status", map[string]any{"status": "packing"})
+	if !set("orders", "accepted_at", oid) || !set("orders", "packing_at", oid) || set("orders", "ready_at", oid) {
+		t.Fatal("accept/packing timestamps wrong")
+	}
+	f.act(oid, "status", map[string]any{"status": "ready"})
+	if !set("orders", "ready_at", oid) {
+		t.Fatal("ready_at not set")
+	}
+	did := f.assign(oid)
+	for _, step := range []struct{ path, col string }{{"accept", "accepted_at"}, {"picked-up", "picked_up_at"}, {"arrived", "arrived_at"}} {
+		if set("deliveries", step.col, did) {
+			t.Fatalf("%s set early", step.col)
+		}
+		st, b := f.rid("POST", "/deliveries/"+did+"/"+step.path, nil)
+		f.ok(st, b, 200)
+		if !set("deliveries", step.col, did) {
+			t.Fatalf("%s not set", step.col)
+		}
+	}
+	st, b := f.rid("POST", "/deliveries/"+did+"/failed", map[string]any{"reason": "other"})
+	f.ok(st, b, 200)
+	if !set("deliveries", "failed_at", did) || !set("orders", "cancelled_at", oid) {
+		t.Fatal("failed_at / cancelled_at not set")
+	}
+	if f.e.Count(`select count(*) from deliveries where id = $1 and status = 'failed'`, did) != 1 {
+		t.Fatal("rider-failed delivery must stay failed, not cancelled")
+	}
+}
+
+func TestDeclinedAt_SetOnDecline(t *testing.T) {
+	f := newShop(t)
+	oid := f.order(1)
+	f.ready(oid)
+	did := f.assign(oid)
+	st, b := f.rid("POST", "/deliveries/"+did+"/decline", nil)
+	if st != 200 && st != 204 {
+		t.Fatalf("decline: %d %v", st, b)
+	}
+	if f.e.Count(`select count(*) from deliveries where id = $1 and declined_at is not null`, did) != 1 {
+		t.Fatal("declined_at not set")
+	}
+}
+
+func TestCancelWithAssignedDelivery_MarksDeliveryCancelled(t *testing.T) {
+	f := newShop(t)
+	oid := f.order(1)
+	f.ready(oid)
+	did := f.assign(oid)
+	f.act(oid, "reject", map[string]any{"reason": "changed mind"})
+	if f.dstatus(did) != "cancelled" {
+		t.Fatalf("delivery = %s", f.dstatus(did))
+	}
+	if f.e.Count(`select count(*) from deliveries where id = $1 and failure_reason is null and failed_at is null`, did) != 1 {
+		t.Fatal("cancelled delivery should carry no failure")
+	}
+	if f.e.Count(`select count(*) from orders where id = $1 and cancelled_at is not null`, oid) != 1 {
+		t.Fatal("cancelled_at not set")
+	}
 }

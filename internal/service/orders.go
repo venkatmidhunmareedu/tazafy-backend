@@ -362,7 +362,7 @@ func lockOrder(ctx context.Context, tx pgx.Tx, orderID, merchantID string) (*ord
 }
 
 // cancelLocked cancels a locked order that is in one of the from states and has no delivery past 'assigned':
-// restores stock, closes a merely-assigned delivery, records the reason and notifies.
+// restores stock, marks a merely-assigned delivery 'cancelled', records the reason and notifies.
 func (s *Service) cancelLocked(ctx context.Context, tx pgx.Tx, o *orderLock, reason string, from ...string) error {
 	if !slices.Contains(from, o.status) {
 		return errNotCancelable
@@ -373,7 +373,7 @@ func (s *Service) cancelLocked(ctx context.Context, tx pgx.Tx, o *orderLock, rea
 			return errNotCancelable
 		case "assigned":
 			var user string
-			if err := tx.QueryRow(ctx, `update deliveries set status = 'failed', failure_reason = 'order_cancelled' where id = $1
+			if err := tx.QueryRow(ctx, `update deliveries set status = 'cancelled' where id = $1
 				returning (select user_id from riders where id = rider_id)`, o.d.id).Scan(&user); err != nil {
 				return err
 			}
@@ -391,7 +391,7 @@ func (s *Service) cancelLocked(ctx context.Context, tx pgx.Tx, o *orderLock, rea
 		where p.id = q.product_id`, o.id); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `update orders set status = 'cancelled', cancel_reason = $2 where id = $1`, o.id, reason); err != nil {
+	if _, err := tx.Exec(ctx, `update orders set status = 'cancelled', cancel_reason = $2, cancelled_at = now() where id = $1`, o.id, reason); err != nil {
 		return err
 	}
 	o.status = "cancelled"

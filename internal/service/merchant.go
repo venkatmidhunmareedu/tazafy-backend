@@ -261,7 +261,7 @@ var buckets = map[string]string{
 	"preparing": `o.status in ('accepted', 'packing')`,
 	"ready":     `o.status = 'ready' and (d.id is null or d.status = 'declined')`,
 	"out":       `d.status in ('assigned', 'accepted', 'picked_up', 'arrived')`,
-	"done":      `(d.status in ('delivered', 'failed') or o.status = 'cancelled')`,
+	"done":      `(d.status in ('delivered', 'failed', 'cancelled') or o.status = 'cancelled')`,
 }
 
 // ListMerchantOrders lists a shop's orders newest first. bucket "" means all.
@@ -316,7 +316,7 @@ func (s *Service) AcceptOrder(ctx context.Context, _, merchant, orderID string, 
 		if o.status != "placed" {
 			return errTransition
 		}
-		if _, err := tx.Exec(ctx, `update orders set status = 'accepted' where id = $1`, o.id); err != nil {
+		if _, err := tx.Exec(ctx, `update orders set status = 'accepted', accepted_at = now() where id = $1`, o.id); err != nil {
 			return err
 		}
 		if in.TrustCustomer {
@@ -360,7 +360,9 @@ func (s *Service) SetOrderStatus(ctx context.Context, _, merchant, orderID strin
 		if !slices.Contains(from, o.status) {
 			return errTransition
 		}
-		if _, err := tx.Exec(ctx, `update orders set status = $2 where id = $1`, o.id, in.Status); err != nil {
+		if _, err := tx.Exec(ctx, `update orders set status = $2::text,
+			packing_at = case when $2::text = 'packing' then now() else packing_at end,
+			ready_at = case when $2::text = 'ready' then now() else ready_at end where id = $1`, o.id, in.Status); err != nil {
 			return err
 		}
 		return s.orderEvent(ctx, tx, o)
@@ -398,7 +400,7 @@ func (s *Service) AssignOrder(ctx context.Context, _, merchant, orderID string, 
 					return err
 				}
 			}
-			_, err = tx.Exec(ctx, `update deliveries set rider_id = $2, status = 'assigned', assigned_at = now() where id = $1`, did, in.RiderID)
+			_, err = tx.Exec(ctx, `update deliveries set rider_id = $2, status = 'assigned', assigned_at = now(), accepted_at = null, declined_at = null where id = $1`, did, in.RiderID)
 		}
 		if err != nil {
 			return err

@@ -191,11 +191,11 @@ func (s *Service) stepAndLoad(ctx context.Context, r *RiderState, id, from, to, 
 }
 
 func (s *Service) AcceptDelivery(ctx context.Context, r *RiderState, id string) (*RiderDelivery, error) {
-	return s.stepAndLoad(ctx, r, id, "assigned", "accepted", "")
+	return s.stepAndLoad(ctx, r, id, "assigned", "accepted", ", accepted_at = now()")
 }
 
 func (s *Service) DeclineDelivery(ctx context.Context, r *RiderState, id string) error {
-	return s.riderStep(ctx, r, id, "assigned", "declined", "")
+	return s.riderStep(ctx, r, id, "assigned", "declined", ", declined_at = now()")
 }
 
 func (s *Service) PickUpDelivery(ctx context.Context, r *RiderState, id string) (*RiderDelivery, error) {
@@ -203,7 +203,7 @@ func (s *Service) PickUpDelivery(ctx context.Context, r *RiderState, id string) 
 }
 
 func (s *Service) ArriveDelivery(ctx context.Context, r *RiderState, id string) (*RiderDelivery, error) {
-	return s.stepAndLoad(ctx, r, id, "picked_up", "arrived", "")
+	return s.stepAndLoad(ctx, r, id, "picked_up", "arrived", ", arrived_at = now()")
 }
 
 type DeliveredInput struct {
@@ -270,7 +270,7 @@ func (s *Service) FailDelivery(ctx context.Context, r *RiderState, id string, in
 		if o.d.status != "picked_up" && o.d.status != "arrived" {
 			return errTransition
 		}
-		if _, err := tx.Exec(ctx, `update deliveries set status = 'failed', failure_reason = $2 where id = $1`, id, failure); err != nil {
+		if _, err := tx.Exec(ctx, `update deliveries set status = 'failed', failure_reason = $2, failed_at = now() where id = $1`, id, failure); err != nil {
 			return err
 		}
 		o.d.status = "failed"
