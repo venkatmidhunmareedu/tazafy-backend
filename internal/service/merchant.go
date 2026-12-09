@@ -380,45 +380,53 @@ func (s *Service) AssignOrder(ctx context.Context, _, merchant, orderID string, 
 		return nil, errMissing
 	}
 	return s.merchantAction(ctx, merchant, orderID, func(tx pgx.Tx, o *orderLock) error {
-		if o.status != "ready" || (o.d != nil && o.d.status != "assigned" && o.d.status != "declined") {
-			return errTransition
-		}
-		var newUser string
-		err := tx.QueryRow(ctx, `select r.user_id from riders r join users u on u.id = r.user_id where r.id = $1 and u.blocked_at is null`, in.RiderID).Scan(&newUser)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errMissing
-		}
-		if err != nil {
-			return err
-		}
-		var oldUser string
-		var did string
-		if o.d == nil {
-			err = tx.QueryRow(ctx, `insert into deliveries (order_id, rider_id, cod_amount) select id, $2, total_amount from orders where id = $1 returning id`, o.id, in.RiderID).Scan(&did)
-		} else {
-			did = o.d.id
-			if o.d.riderID != nil && *o.d.riderID != in.RiderID {
-				if err := tx.QueryRow(ctx, `select user_id from riders where id = $1`, *o.d.riderID).Scan(&oldUser); err != nil {
-					return err
-				}
-			}
-			_, err = tx.Exec(ctx, `update deliveries set rider_id = $2, status = 'assigned', assigned_at = now(), accepted_at = null, declined_at = null where id = $1`, did, in.RiderID)
-		}
-		if err != nil {
-			return err
-		}
-		evs := []realtime.Event{{Event: "delivery_assigned", RiderUserID: newUser}, {Event: "delivery_updated"}} // rider, then merchant devices
-		if oldUser != "" {
-			evs = append(evs, realtime.Event{Event: "delivery_updated", RiderUserID: oldUser}) // the rider who lost it
-		}
-		for _, e := range evs {
-			e.MerchantID, e.OrderID, e.OrderNumber, e.DeliveryID, e.CustomerID = o.merchant, o.id, o.number, did, o.customer
-			if err := s.notify(ctx, tx, e); err != nil {
-				return err
-			}
-		}
-		return nil
+		_, err := s.assignLocked(ctx, tx, o, in.RiderID, false)
+		return err
 	})
+}
+
+// assignLocked puts a locked 'ready' order on a rider: it updates the order's one delivery row (or inserts it) and
+// notifies the new rider, the shop and the rider who lost it. A delivery may be reassigned while 'assigned' or
+// 'declined' (and 'accepted' when allowAccepted: admins). Returns the delivery id.
+func (s *Service) assignLocked(ctx context.Context, tx pgx.Tx, o *orderLock, riderID string, allowAccepted bool) (string, error) {
+	if o.status != "ready" || (o.d != nil && o.d.status != "assigned" && o.d.status != "declined" && !(allowAccepted && o.d.status == "accepted")) {
+		return "", errTransition
+	}
+	var newUser string
+	err := tx.QueryRow(ctx, `select r.user_id from riders r join users u on u.id = r.user_id where r.id = $1 and u.blocked_at is null`, riderID).Scan(&newUser)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", errMissing
+	}
+	if err != nil {
+		return "", err
+	}
+	var oldUser string
+	var did string
+	if o.d == nil {
+		err = tx.QueryRow(ctx, `insert into deliveries (order_id, rider_id, cod_amount) select id, $2, total_amount from orders where id = $1 returning id`, o.id, riderID).Scan(&did)
+	} else {
+		did = o.d.id
+		if o.d.riderID != nil && *o.d.riderID != riderID {
+			if err := tx.QueryRow(ctx, `select user_id from riders where id = $1`, *o.d.riderID).Scan(&oldUser); err != nil {
+				return "", err
+			}
+		}
+		_, err = tx.Exec(ctx, `update deliveries set rider_id = $2, status = 'assigned', assigned_at = now(), accepted_at = null, declined_at = null where id = $1`, did, riderID)
+	}
+	if err != nil {
+		return "", err
+	}
+	evs := []realtime.Event{{Event: "delivery_assigned", RiderUserID: newUser}, {Event: "delivery_updated"}} // rider, then merchant devices
+	if oldUser != "" {
+		evs = append(evs, realtime.Event{Event: "delivery_updated", RiderUserID: oldUser}) // the rider who lost it
+	}
+	for _, e := range evs {
+		e.MerchantID, e.OrderID, e.OrderNumber, e.DeliveryID, e.CustomerID = o.merchant, o.id, o.number, did, o.customer
+		if err := s.notify(ctx, tx, e); err != nil {
+			return "", err
+		}
+	}
+	return did, nil
 }
 
 func (s *Service) OverrideDelivery(ctx context.Context, actor, merchant, orderID string, in ReasonInput) (*MerchantOrder, error) {
@@ -430,14 +438,19 @@ func (s *Service) OverrideDelivery(ctx context.Context, actor, merchant, orderID
 		if o.d == nil || (o.d.status != "picked_up" && o.d.status != "arrived") {
 			return errTransition
 		}
-		if _, err := tx.Exec(ctx, `update deliveries set status = 'delivered', delivered_at = now(), cod_collected_at = now(),
-			override_reason = $2, overridden_by = $3 where id = $1`, o.d.id, reason, actor); err != nil {
-			return err
-		}
-		var user string
-		if err := tx.QueryRow(ctx, `select user_id from riders where id = $1`, *o.d.riderID).Scan(&user); err != nil {
-			return err
-		}
-		return s.notify(ctx, tx, realtime.Event{Event: "delivery_updated", MerchantID: o.merchant, OrderID: o.id, OrderNumber: o.number, DeliveryID: o.d.id, RiderUserID: user, CustomerID: o.customer})
+		return s.overrideLocked(ctx, tx, o, actor, reason)
 	})
+}
+
+// overrideLocked completes a locked delivery without the customer's code (cash confirmed) and notifies the rider.
+func (s *Service) overrideLocked(ctx context.Context, tx pgx.Tx, o *orderLock, actor, reason string) error {
+	if _, err := tx.Exec(ctx, `update deliveries set status = 'delivered', delivered_at = now(), cod_collected_at = now(),
+		override_reason = $2, overridden_by = $3 where id = $1`, o.d.id, reason, actor); err != nil {
+		return err
+	}
+	var user string
+	if err := tx.QueryRow(ctx, `select user_id from riders where id = $1`, *o.d.riderID).Scan(&user); err != nil {
+		return err
+	}
+	return s.notify(ctx, tx, realtime.Event{Event: "delivery_updated", MerchantID: o.merchant, OrderID: o.id, OrderNumber: o.number, DeliveryID: o.d.id, RiderUserID: user, CustomerID: o.customer})
 }
