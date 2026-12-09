@@ -25,6 +25,15 @@ type Config struct {
 	EventsChannel      string // Postgres LISTEN/NOTIFY channel for realtime events
 	UploadDir          string // where product photos are stored; empty disables uploads
 	PublicURL          string // base URL used in upload links, e.g. https://api.example.com; empty: taken from the request
+
+	AdminAlerts      bool          // run the admin push-alert job
+	AlertInterval    time.Duration // how often alert conditions are checked
+	AlertRetryWindow time.Duration // keep retrying a failed push this long, then log alert.failed
+	ExpoPushURL      string        // Expo push API base URL
+	ExpoAccessToken  string        // optional; only needed when the Expo project enforces push security
+	StuckPlaced      time.Duration // a 'placed' order is stuck after this
+	StuckReady       time.Duration // a 'ready' order with no accepted delivery is stuck after this
+	StuckArrived     time.Duration // an 'arrived' delivery not completed is stuck after this
 }
 
 // LoadDB reads only what the CLIs (migrate, admin) need.
@@ -82,6 +91,34 @@ func Load() (Config, error) {
 	if !channelRe.MatchString(c.EventsChannel) {
 		return Config{}, errors.New("EVENTS_CHANNEL must match [a-z_][a-z0-9_]{0,62}")
 	}
+	c.AdminAlerts = true
+	if v := os.Getenv("ADMIN_ALERTS"); v != "" {
+		if c.AdminAlerts, err = strconv.ParseBool(v); err != nil {
+			return Config{}, fmt.Errorf("ADMIN_ALERTS: %w", err)
+		}
+	}
+	for _, d := range []struct {
+		dst *time.Duration
+		key string
+		def time.Duration
+	}{
+		{&c.AlertInterval, "ALERT_INTERVAL", time.Minute},
+		{&c.AlertRetryWindow, "ALERT_RETRY_WINDOW", time.Hour},
+		{&c.StuckPlaced, "ALERT_STUCK_PLACED", 15 * time.Minute},
+		{&c.StuckReady, "ALERT_STUCK_READY", 20 * time.Minute},
+		{&c.StuckArrived, "ALERT_STUCK_ARRIVED", 20 * time.Minute},
+	} {
+		if *d.dst, err = duration(d.key, d.def); err != nil {
+			return Config{}, err
+		}
+		if *d.dst == 0 {
+			return Config{}, fmt.Errorf("%s must be greater than 0", d.key)
+		}
+	}
+	if c.ExpoPushURL = os.Getenv("EXPO_PUSH_URL"); c.ExpoPushURL == "" {
+		c.ExpoPushURL = "https://exp.host/--/api/v2/push"
+	}
+	c.ExpoAccessToken = os.Getenv("EXPO_ACCESS_TOKEN")
 	return c, nil
 }
 
