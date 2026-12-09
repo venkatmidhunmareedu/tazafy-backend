@@ -133,7 +133,7 @@ create trigger activity_order_items after insert or update or delete on order_it
 create trigger activity_deliveries after insert or update or delete on deliveries for each row execute function activity_change();
 create trigger activity_addresses after insert or update or delete on addresses for each row execute function activity_change();
 
--- Roles. tazafy_owner runs migrations and owns the tables; tazafy_app is what the API connects as and cannot
+-- Roles. The migrating user (tazafy in production) owns the tables; tazafy_app is what the API connects as and cannot
 -- edit history or touch triggers. Roles are cluster-wide, so create them only if missing (nologin: ops enable login
 -- and set passwords), and skip quietly where the migrating user may not create roles (dev/test: one user runs all).
 -- Grants apply to the schema being migrated and only when tazafy_app exists, so a single-user setup is unaffected.
@@ -142,11 +142,6 @@ do $$
 declare s text := current_schema();
 begin
   -- Concurrent migrations (parallel test packages) may race to create a role: treat that as success.
-  begin
-    create role tazafy_owner nologin;
-  exception when duplicate_object or unique_violation then null;
-    when insufficient_privilege then raise notice 'cannot create role tazafy_owner; create it manually';
-  end;
   begin
     create role tazafy_app nologin;
   exception when duplicate_object or unique_violation then null;

@@ -1,4 +1,7 @@
-// Command migrate runs goose migrations and the dev seed.
+// Command migrate runs goose migrations, enables the API's database login and runs the dev seed.
+//
+// It connects as the owner/admin role: DATABASE_OWNER_URL, falling back to DATABASE_URL for single-user dev setups.
+// The API container must never receive DATABASE_OWNER_URL.
 package main
 
 import (
@@ -11,21 +14,25 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
-	"github.com/venkatmidhunmareedu/tazafy-backend/internal/config"
+	"github.com/venkatmidhunmareedu/tazafy-backend/internal/db"
 	"github.com/venkatmidhunmareedu/tazafy-backend/migrations"
 	"github.com/venkatmidhunmareedu/tazafy-backend/seed"
 )
 
 func main() {
 	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: migrate up|down|status|seed")
+		fmt.Fprintln(os.Stderr, "usage: migrate up|down|status|roles|seed")
 		os.Exit(2)
 	}
-	cfg, err := config.LoadDB()
-	if err != nil {
-		log.Fatal(err)
+	url := os.Getenv("DATABASE_OWNER_URL")
+	if url == "" {
+		url = os.Getenv("DATABASE_URL")
 	}
-	conn, err := sql.Open("pgx", cfg.DatabaseURL)
+	if url == "" {
+		log.Fatal("DATABASE_OWNER_URL (or DATABASE_URL) is required")
+	}
+	var err error
+	conn, err := sql.Open("pgx", url)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -38,7 +45,11 @@ func main() {
 
 	switch os.Args[1] {
 	case "up":
-		err = goose.Up(conn, ".")
+		if err = goose.Up(conn, "."); err == nil {
+			err = appLogin(conn, false)
+		}
+	case "roles":
+		err = appLogin(conn, true)
 	case "down":
 		err = goose.Down(conn, ".")
 	case "status":
@@ -51,4 +62,22 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+}
+
+// appLogin gives tazafy_app LOGIN and the password in APP_DB_PASSWORD. With required=false an unset password is
+// skipped (dev/test, where one user runs everything).
+func appLogin(conn *sql.DB, required bool) error {
+	pw := os.Getenv("APP_DB_PASSWORD")
+	if pw == "" {
+		if required {
+			return fmt.Errorf("APP_DB_PASSWORD is required")
+		}
+		log.Print("APP_DB_PASSWORD not set: tazafy_app login left unchanged")
+		return nil
+	}
+	if err := db.EnsureLogin(context.Background(), conn, "tazafy_app", pw); err != nil {
+		return err
+	}
+	log.Print("tazafy_app login enabled")
+	return nil
 }

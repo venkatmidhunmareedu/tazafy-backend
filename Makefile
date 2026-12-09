@@ -16,10 +16,10 @@ db-down:
 	docker stop $(DB_CONTAINER)
 
 migrate:
-	DATABASE_URL="$(DB_URL)" go run ./cmd/migrate up
+	DATABASE_OWNER_URL="$(DB_URL)" go run ./cmd/migrate up
 
 seed:
-	DATABASE_URL="$(DB_URL)" go run ./cmd/migrate seed
+	DATABASE_OWNER_URL="$(DB_URL)" go run ./cmd/migrate seed
 
 test:
 	TEST_DATABASE_URL="$(DB_URL)" go test ./...

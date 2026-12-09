@@ -16,5 +16,6 @@ VOLUME /data/uploads
 COPY --from=build /out/ /app/
 USER app
 EXPOSE 8080
-# Apply pending migrations, then start the API (migrations are embedded and idempotent).
-CMD ["sh", "-c", "/app/migrate up && exec /app/api"]
+# The API runs with the limited tazafy_app database role only. Migrations are a separate one-shot command from this
+# same image, run with the owner credentials: `/app/migrate up` (see docker-compose.yml and docs/DEPLOY.md).
+CMD ["/app/api"]
