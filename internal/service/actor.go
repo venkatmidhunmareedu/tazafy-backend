@@ -39,7 +39,7 @@ func SetApp(ctx context.Context, app string) context.Context {
 	return withActor(ctx, func(a *actor) { a.app = app })
 }
 
-// WithRole sets the actor role: system, customer, shop_owner, shop_staff, rider (admin, platform_owner arrive with the admin API).
+// WithRole sets the actor role: system, customer, shop_owner, shop_staff, rider admin, platform_owner.
 func WithRole(ctx context.Context, role string) context.Context {
 	return withActor(ctx, func(a *actor) { a.role = role })
 }

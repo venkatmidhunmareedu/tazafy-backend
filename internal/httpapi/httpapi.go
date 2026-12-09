@@ -142,6 +142,19 @@ func New(svc *service.Service, o Options) http.Handler {
 				r.Post("/deliveries/{id}/failed", deliveryBodyRoute(a.svc.FailDelivery))
 				r.Get("/events", a.riderEvents)
 			})
+
+			// Admin: one registerAdmin* per area, each in its own admin_<area>.go (see docs/ADMIN_API_PARALLEL.md).
+			r.Route("/admin", func(r chi.Router) {
+				r.Use(a.requireAdmin)
+				r.Get("/me", a.adminMe)
+				a.registerAdminAccounts(r)
+				a.registerAdminShops(r)
+				a.registerAdminAdmins(r)
+				a.registerAdminOrders(r)
+				a.registerAdminAnalytics(r)
+				a.registerAdminActivity(r)
+				a.registerAdminLive(r)
+			})
 		})
 	})
 	return r
@@ -255,7 +268,7 @@ func (a *API) requireUser(next http.Handler) http.Handler {
 			return
 		}
 		if blocked {
-			writeErr(w, &service.Error{Status: http.StatusForbidden, Code: "account_blocked", Message: "This account is blocked."})
+			writeErr(w, service.ErrAccountBlocked)
 			return
 		}
 		ctx := service.WithRole(service.WithActorID(r.Context(), id), "customer")

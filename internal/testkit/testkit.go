@@ -184,3 +184,10 @@ func (e *Env) User(phone string) (id, token string) {
 	}
 	return id, tok
 }
+
+// Admin makes a user a platform admin (role "admin" or "owner") and returns its id and access token.
+func (e *Env) Admin(phone, role string) (id, token string) {
+	id, token = e.User(phone)
+	e.Exec(`insert into platform_admins (user_id, role) values ($1, $2)`, id, role)
+	return
+}
