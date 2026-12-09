@@ -273,21 +273,7 @@ func (s *Service) FailDelivery(ctx context.Context, r *RiderState, id string, in
 		failure += ": " + note
 	}
 	err := s.riderAction(ctx, r, id, func(tx pgx.Tx, o *orderLock) error {
-		if o.d.status != "picked_up" && o.d.status != "arrived" {
-			return errTransition
-		}
-		if _, err := tx.Exec(ctx, `update deliveries set status = 'failed', failure_reason = $2, failed_at = now() where id = $1`, id, failure); err != nil {
-			return err
-		}
-		o.d.status = "failed"
-		if strikeableReason[in.Reason] {
-			if _, err := tx.Exec(ctx, `update merchant_customers set strikes = strikes + 1,
-					trust_level = case when strikes + 1 >= $3 then 'blocked' else trust_level end
-				where merchant_id = $1 and user_id = $2`, o.merchant, o.customer, s.strikeLimit()); err != nil {
-				return err
-			}
-		}
-		if err := s.cancelLocked(ctx, tx, o, "delivery_failed: "+in.Reason, "ready"); err != nil {
+		if err := s.failLocked(ctx, tx, o, in.Reason, failure); err != nil {
 			return err
 		}
 		return s.deliveryEvent(ctx, tx, r, o)
@@ -296,4 +282,24 @@ func (s *Service) FailDelivery(ctx context.Context, r *RiderState, id string, in
 		return nil, err
 	}
 	return s.RiderDelivery(ctx, r, id)
+}
+
+// failLocked fails a locked 'picked_up'/'arrived' delivery: reason is the code (refused, not_found, other), failure the
+// text stored on the delivery. Strikes the customer for refused/not_found and cancels the order; stock is not restored.
+func (s *Service) failLocked(ctx context.Context, tx pgx.Tx, o *orderLock, reason, failure string) error {
+	if o.d.status != "picked_up" && o.d.status != "arrived" {
+		return errTransition
+	}
+	if _, err := tx.Exec(ctx, `update deliveries set status = 'failed', failure_reason = $2, failed_at = now() where id = $1`, o.d.id, failure); err != nil {
+		return err
+	}
+	o.d.status = "failed"
+	if strikeableReason[reason] {
+		if _, err := tx.Exec(ctx, `update merchant_customers set strikes = strikes + 1,
+				trust_level = case when strikes + 1 >= $3 then 'blocked' else trust_level end
+			where merchant_id = $1 and user_id = $2`, o.merchant, o.customer, s.strikeLimit()); err != nil {
+			return err
+		}
+	}
+	return s.cancelLocked(ctx, tx, o, "delivery_failed: "+reason, "ready")
 }

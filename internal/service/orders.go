@@ -364,13 +364,24 @@ func lockOrder(ctx context.Context, tx pgx.Tx, orderID, merchantID string) (*ord
 // cancelLocked cancels a locked order that is in one of the from states and has no delivery past 'assigned':
 // restores stock, marks a merely-assigned delivery 'cancelled', records the reason and notifies.
 func (s *Service) cancelLocked(ctx context.Context, tx pgx.Tx, o *orderLock, reason string, from ...string) error {
+	return s.cancelOrder(ctx, tx, o, reason, false, from...)
+}
+
+// cancelOrder is cancelLocked; admins (allowAccepted) may also cancel an 'accepted' delivery, which is closed as
+// 'cancelled' and its rider notified, exactly like an 'assigned' one.
+func (s *Service) cancelOrder(ctx context.Context, tx pgx.Tx, o *orderLock, reason string, allowAccepted bool, from ...string) error {
 	if !slices.Contains(from, o.status) {
 		return errNotCancelable
 	}
 	if o.d != nil {
 		switch o.d.status {
-		case "accepted", "picked_up", "arrived", "delivered":
+		case "picked_up", "arrived", "delivered":
 			return errNotCancelable
+		case "accepted":
+			if !allowAccepted {
+				return errNotCancelable
+			}
+			fallthrough
 		case "assigned":
 			var user string
 			if err := tx.QueryRow(ctx, `update deliveries set status = 'cancelled' where id = $1
