@@ -21,14 +21,14 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		log.Fatal("usage: admin list-merchants | create-merchant --name | create-staff | create-rider | set-password")
+		log.Fatal("usage: admin list-merchants | create-merchant --name | create-staff | create-rider | make-admin --role owner|admin | set-password")
 	}
 	cmd, args := os.Args[1], os.Args[2:]
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	phone := fs.String("phone", "", "10-digit phone")
 	name := fs.String("name", "", "display name")
 	merchant := fs.String("merchant-id", "", "merchant UUID")
-	role := fs.String("role", "", "owner|staff")
+	role := fs.String("role", "", "owner|staff (create-staff) or owner|admin (make-admin)")
 	_ = fs.Parse(args)
 
 	cfg, err := config.LoadDB()
@@ -62,6 +62,10 @@ func main() {
 	case "create-rider":
 		pw := readPassword()
 		run(func(tx pgx.Tx) error { return admin.CreateRider(ctx, tx, *phone, *name, pw) })
+		fmt.Println("ok")
+	case "make-admin":
+		pw := readPassword()
+		run(func(tx pgx.Tx) error { return admin.MakeAdmin(ctx, tx, *phone, *name, *role, pw) })
 		fmt.Println("ok")
 	case "set-password":
 		pw := readPassword()

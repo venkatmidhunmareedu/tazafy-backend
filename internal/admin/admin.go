@@ -144,3 +144,21 @@ func SetPassword(ctx context.Context, tx pgx.Tx, phone, password string) error {
 	_, err = tx.Exec(ctx, `update refresh_tokens set revoked_at = now() where user_id = $1 and revoked_at is null`, uid)
 	return err
 }
+
+// MakeAdmin creates (or reuses) the user and gives them platform admin access with role owner or admin.
+// It is how the first owner is created and how a locked-out platform is recovered; re-running changes the role.
+func MakeAdmin(ctx context.Context, tx pgx.Tx, phone, name, role, password string) error {
+	if role != "owner" && role != "admin" {
+		return errors.New("role must be owner or admin")
+	}
+	if err := validate(phone, name); err != nil {
+		return err
+	}
+	id, err := ensureUser(ctx, tx, phone, name, password)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `insert into platform_admins (user_id, role) values ($1, $2)
+		on conflict (user_id) do update set role = excluded.role`, id, role)
+	return err
+}

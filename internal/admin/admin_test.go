@@ -153,3 +153,25 @@ func TestCLIWritesAreLoggedAsCliSystem(t *testing.T) {
 		t.Fatalf("%d rows not tagged cli", n)
 	}
 }
+
+func TestMakeAdmin_FirstOwnerCanUseTheAdminAPI(t *testing.T) {
+	e := testkit.New(t)
+	if err := run(e, func(tx pgx.Tx) error {
+		return admin.MakeAdmin(context.Background(), tx, "9876543299", "Owner", "owner", "a-long-password")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st, b := e.Do("POST", "/v1/auth/login", "", map[string]any{"phone": "9876543299", "password": "a-long-password"})
+	if st != 200 {
+		t.Fatalf("login: %d %v", st, b)
+	}
+	st, me := e.Do("GET", "/v1/admin/me", b["access_token"].(string), nil)
+	if st != 200 || me["role"] != "owner" {
+		t.Fatalf("admin me: %d %v", st, me)
+	}
+	if err := run(e, func(tx pgx.Tx) error {
+		return admin.MakeAdmin(context.Background(), tx, "9876543299", "Owner", "boss", "a-long-password")
+	}); err == nil {
+		t.Fatal("bad role accepted")
+	}
+}

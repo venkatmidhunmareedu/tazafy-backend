@@ -508,6 +508,7 @@ func (s *Service) AdminCancelOrder(ctx context.Context, orderID string, in Reaso
 
 type AdminRider struct {
 	RiderID       string      `json:"rider_id"`
+	UserID        string      `json:"user_id"`
 	Name          string      `json:"name"`
 	Phone         string      `json:"phone"`  // masked
 	Status        string      `json:"status"` // online | offline | disabled
@@ -520,7 +521,7 @@ type AdminRider struct {
 // AdminRiders lists riders with today's (Asia/Kolkata) counts. onlineOnly drops offline and disabled riders (assign picker).
 func (s *Service) AdminRiders(ctx context.Context, onlineOnly bool) ([]AdminRider, error) {
 	rows, err := s.Pool.Query(ctx, `with t as (select (date_trunc('day', now() at time zone 'Asia/Kolkata') at time zone 'Asia/Kolkata') as day)
-		select r.id, u.name, u.phone,
+		select r.id, u.id, u.name, u.phone,
 			case when r.disabled_at is not null or u.blocked_at is not null then 'disabled' when r.is_online then 'online' else 'offline' end st,
 			r.last_seen_at,
 			(select count(*) from deliveries d, t where d.rider_id = r.id and d.status = 'delivered' and d.delivered_at >= t.day)::int,
@@ -535,7 +536,7 @@ func (s *Service) AdminRiders(ctx context.Context, onlineOnly bool) ([]AdminRide
 	for rows.Next() {
 		var r AdminRider
 		var phone string
-		if err := rows.Scan(&r.RiderID, &r.Name, &phone, &r.Status, &r.LastSeenAt, &r.Delivered, &r.Failed, &r.CashCollected); err != nil {
+		if err := rows.Scan(&r.RiderID, &r.UserID, &r.Name, &phone, &r.Status, &r.LastSeenAt, &r.Delivered, &r.Failed, &r.CashCollected); err != nil {
 			return nil, err
 		}
 		if onlineOnly && r.Status != "online" {

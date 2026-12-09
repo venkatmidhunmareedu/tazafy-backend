@@ -57,6 +57,13 @@ echo 'RIDER-PASSWORD' | /app/admin create-rider --phone 9XXXXXXXXX --name "Rider
 
 Passwords need at least 10 characters. `set-password --phone` changes one later.
 
+Admin app: create the first platform owner once (also how to recover if no owner can sign in). After that, owners add
+other admins from the app.
+
+```sh
+echo 'ADMIN-PASSWORD' | /app/admin make-admin --phone 9XXXXXXXXX --name "Owner" --role owner
+```
+
 ## One-time upgrade of the running production database (role split)
 Applies to compose deploys (option A); for option B follow the same order using the two Applications.
 Nothing here touches data; the only schema changes are migrations 00011-00014 and the role grants.
