@@ -40,7 +40,7 @@ func (a *API) registerAdminAnalytics(r chi.Router) {
 		respond(w, http.StatusOK, v, err)
 	})
 	r.Get("/analytics/riders", func(w http.ResponseWriter, r *http.Request) {
-		v, err := a.svc.AnalyticsRiders(r.Context(), r.URL.Query().Get("period"))
+		v, err := a.svc.AnalyticsRiderStats(r.Context(), r.URL.Query().Get("period"))
 		respond(w, http.StatusOK, v, err)
 	})
 	r.Get("/analytics/attention", func(w http.ResponseWriter, r *http.Request) {

@@ -126,7 +126,7 @@ type RiderRef struct {
 
 func (s *Service) MerchantRiders(ctx context.Context) ([]RiderRef, error) {
 	rows, err := s.Pool.Query(ctx, `select r.id, u.name, u.phone, r.is_online from riders r join users u on u.id = r.user_id
-		where u.blocked_at is null order by u.name, r.id`)
+		where u.blocked_at is null and r.disabled_at is null order by u.name, r.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -393,7 +393,7 @@ func (s *Service) assignLocked(ctx context.Context, tx pgx.Tx, o *orderLock, rid
 		return "", errTransition
 	}
 	var newUser string
-	err := tx.QueryRow(ctx, `select r.user_id from riders r join users u on u.id = r.user_id where r.id = $1 and u.blocked_at is null`, riderID).Scan(&newUser)
+	err := tx.QueryRow(ctx, `select r.user_id from riders r join users u on u.id = r.user_id where r.id = $1 and u.blocked_at is null and r.disabled_at is null`, riderID).Scan(&newUser)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", errMissing
 	}

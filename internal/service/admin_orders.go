@@ -16,13 +16,7 @@ import (
 	"github.com/venkatmidhunmareedu/tazafy-backend/internal/realtime"
 )
 
-// Stuck thresholds (design doc, Analytics rules).
-const (
-	stuckPlacedMin  = 15
-	stuckReadyMin   = 20
-	stuckArrivedMin = 20
-	lowStockMax     = 5 // products with 1..lowStockMax left are "low"
-)
+const lowStockMax = 5 // products with 1..lowStockMax left are "low"
 
 // adminStateSQL is the order's state for the Orders screen: the delivery's outcome once it exists, else the order status.
 const adminStateSQL = `(case when d.status in ('delivered', 'failed') then d.status
@@ -37,10 +31,15 @@ const adminSinceSQL = `(case ` + adminStateSQL + `
 	when 'declined' then d.declined_at when 'picked_up' then d.picked_up_at when 'arrived' then d.arrived_at
 	when 'delivered' then d.delivered_at when 'failed' then d.failed_at end)`
 
-// adminStuckSQL: placed too long, ready too long without an accepted delivery, or arrived too long.
-var adminStuckSQL = fmt.Sprintf(`coalesce((o.status = 'placed' and o.created_at < now() - interval '%d minutes')
-	or (o.status = 'ready' and o.ready_at < now() - interval '%d minutes' and (d.id is null or d.status in ('assigned', 'declined')))
-	or (d.status = 'arrived' and d.arrived_at < now() - interval '%d minutes'), false)`, stuckPlacedMin, stuckReadyMin, stuckArrivedMin)
+// adminStuckSQL: placed too long, ready too long without an accepted delivery, or arrived too long. Thresholds come
+// from Service.Stuck (one source, see StuckThresholds).
+func (s *Service) adminStuckSQL() string {
+	st := s.stuck()
+	return fmt.Sprintf(`coalesce((o.status = 'placed' and o.created_at < now() - interval '%d seconds')
+	or (o.status = 'ready' and o.ready_at < now() - interval '%d seconds' and (d.id is null or d.status in ('assigned', 'declined')))
+	or (d.status = 'arrived' and d.arrived_at < now() - interval '%d seconds'), false)`,
+		int(st.Placed.Seconds()), int(st.Ready.Seconds()), int(st.Arrived.Seconds()))
+}
 
 var adminStatusFilters = map[string]string{
 	"new":       `o.status = 'placed'`,
@@ -118,7 +117,7 @@ func (s *Service) AdminListOrders(ctx context.Context, f AdminOrderFilter) (*Adm
 		where = append(where, cond)
 	}
 	if f.Stuck {
-		where = append(where, adminStuckSQL)
+		where = append(where, s.adminStuckSQL())
 	}
 	if f.MerchantID != "" {
 		if _, err := uuid.Parse(f.MerchantID); err != nil {
@@ -164,7 +163,7 @@ func (s *Service) AdminListOrders(ctx context.Context, f AdminOrderFilter) (*Adm
 	}
 	rows, err := s.Pool.Query(ctx, `select o.id, o.order_number, o.merchant_id, m.name, o.customer_name, o.customer_phone, o.total_amount::text,
 			coalesce(d.cod_collected_at is not null, false), (select coalesce(sum(quantity), 0) from order_items where order_id = o.id)::int,
-			o.status, d.status, `+adminStateSQL+`, `+adminSinceSQL+`, `+adminStuckSQL+`, ru.name, o.created_at
+			o.status, d.status, `+adminStateSQL+`, `+adminSinceSQL+`, `+s.adminStuckSQL()+`, ru.name, o.created_at
 		from orders o join merchants m on m.id = o.merchant_id
 		left join deliveries d on d.order_id = o.id left join riders r on r.id = d.rider_id left join users ru on ru.id = r.user_id
 		where `+strings.Join(where, " and ")+` order by o.created_at desc, o.id desc limit `+strconv.Itoa(limit+1), args...)
@@ -264,7 +263,7 @@ func (s *Service) AdminGetOrder(ctx context.Context, orderID string) (*AdminOrde
 	var d AdminDelivery
 	var assigned *time.Time
 	err := s.Pool.QueryRow(ctx, `select o.id, o.order_number, o.merchant_id, m.name, o.customer_id, o.customer_name, o.customer_phone, o.total_amount::text,
-			coalesce(d.cod_collected_at is not null, false), o.status, d.status, `+adminStateSQL+`, `+adminSinceSQL+`, `+adminStuckSQL+`, ru.name, o.created_at,
+			coalesce(d.cod_collected_at is not null, false), o.status, d.status, `+adminStateSQL+`, `+adminSinceSQL+`, `+s.adminStuckSQL()+`, ru.name, o.created_at,
 			o.address, o.delivery_lat, o.delivery_lng, o.cancel_reason, o.accepted_at, o.packing_at, o.ready_at, o.cancelled_at,
 			d.id, d.status, r.id, ru.name, ru.phone, r.is_online, d.failure_reason, d.override_reason, d.cod_amount::text, d.assigned_at,
 			d.accepted_at, d.declined_at, d.picked_up_at, d.arrived_at, d.delivered_at, d.failed_at

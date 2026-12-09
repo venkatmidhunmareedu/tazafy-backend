@@ -275,6 +275,22 @@ type AccountDetail struct {
 	SignIn     []string      `json:"sign_in"`
 	Roles      []AccountRole `json:"roles"`
 	OrderCount int           `json:"order_count"`
+	Rider      *AccountRider `json:"rider,omitempty"` // present when the person is a rider
+}
+
+type PersonRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// AccountRider is the rider profile in an account detail. DisabledBy comes from the latest rider.access_changed event
+// (null when access is on, or the change predates the activity log).
+type AccountRider struct {
+	RiderID    string     `json:"rider_id"`
+	IsOnline   bool       `json:"is_online"`
+	LastSeenAt *time.Time `json:"last_seen_at"`
+	DisabledAt *time.Time `json:"disabled_at"`
+	DisabledBy *PersonRef `json:"disabled_by"`
 }
 
 func (s *Service) AdminAccount(ctx context.Context, id string) (*AccountDetail, error) {
@@ -303,6 +319,25 @@ func (s *Service) AdminAccount(ctx context.Context, id string) (*AccountDetail, 
 	d.Roles = roles[id]
 	if d.Roles == nil {
 		d.Roles = []AccountRole{}
+	}
+	var rd AccountRider
+	err = s.Pool.QueryRow(ctx, `select id::text, is_online, last_seen_at, disabled_at from riders where user_id = $1`, id).Scan(&rd.RiderID, &rd.IsOnline, &rd.LastSeenAt, &rd.DisabledAt)
+	switch {
+	case err == nil:
+		if rd.DisabledAt != nil {
+			var by PersonRef
+			err = s.Pool.QueryRow(ctx, `select a.actor_user_id::text, u.name from activity_log a join users u on u.id = a.actor_user_id
+				where a.action = 'rider.access_changed' and a.entity_id = $1 and a.meta ->> 'enabled' = 'false' and a.actor_user_id is not null
+				order by a.id desc limit 1`, rd.RiderID).Scan(&by.ID, &by.Name)
+			if err == nil {
+				rd.DisabledBy = &by
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return nil, err
+			}
+		}
+		d.Rider = &rd
+	case !errors.Is(err, pgx.ErrNoRows):
+		return nil, err
 	}
 	var cust bool
 	if err := s.Pool.QueryRow(ctx, `select $2 or exists(select 1 from merchant_customers where user_id = $1) or not $3`, id, d.OrderCount > 0, len(d.Roles) > 0).Scan(&cust); err != nil {
@@ -543,6 +578,9 @@ func (s *Service) AdminSetDisabled(ctx context.Context, target string, disable b
 		if disable {
 			action, verb = "account.disabled", "Disabled"
 			if err := revokeRefresh(ctx, tx, target); err != nil {
+				return err
+			}
+			if err := s.RemoveAllAdminPushTokens(ctx, tx, target); err != nil {
 				return err
 			}
 		}
@@ -900,7 +938,7 @@ func (s *Service) AdminRemoveAdmin(ctx context.Context, target, reason string) e
 		if _, err := tx.Exec(ctx, `delete from platform_admins where user_id = $1`, target); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `delete from admin_push_tokens where user_id = $1`, target); err != nil {
+		if err := s.RemoveAllAdminPushTokens(ctx, tx, target); err != nil {
 			return err
 		}
 		_, err = s.event(ctx, tx, Event{Action: "admin.removed", EntityType: "platform_admin", EntityID: target, Reason: reason,

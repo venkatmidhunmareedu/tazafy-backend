@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -56,7 +57,7 @@ func (s *Service) GoogleSignIn(ctx context.Context, idToken, phone, name string)
 			if blocked {
 				return nil, errAccountBlock
 			}
-			return s.newSession(ctx, u, uuid.NewString())
+			return s.newSession(ctx, u, uuid.NewString(), "google")
 		case !errors.Is(err, pgx.ErrNoRows):
 			return nil, err
 		}
@@ -94,7 +95,7 @@ func (s *Service) GoogleSignIn(ctx context.Context, idToken, phone, name string)
 			return nil, err
 		}
 		u.Phone, u.Name = phone, name
-		return s.newSession(ctx, u, uuid.NewString())
+		return s.newSession(ctx, u, uuid.NewString(), "google")
 	}
 }
 
@@ -124,28 +125,49 @@ func (s *Service) PasswordLogin(ctx context.Context, phone, password string, fai
 	case errors.Is(err, pgx.ErrNoRows) || (err == nil && hash == nil):
 		auth.DummyCheck(password)
 		failures.Fail(phone)
-		return nil, errInvalidCreds
+		return nil, s.loginFailed(ctx, phone, "invalid_credentials", errInvalidCreds)
 	case err != nil:
 		return nil, err
 	}
 	if !auth.CheckPassword(password, *hash) {
 		failures.Fail(phone)
-		return nil, errInvalidCreds
+		return nil, s.loginFailed(ctx, phone, "invalid_credentials", errInvalidCreds)
 	}
 	failures.Reset(phone)
 	if blocked {
-		return nil, errAccountBlock
+		return nil, s.loginFailed(ctx, phone, "account_blocked", errAccountBlock)
 	}
-	return s.newSession(ctx, u, uuid.NewString())
+	return s.newSession(ctx, u, uuid.NewString(), "password")
 }
 
-func (s *Service) newSession(ctx context.Context, u User, family string) (*Session, error) {
+// loginFailed records auth.login_failed in its own transaction (a failed login has no other write, and the caller
+// returns an error, so the row must commit here). It returns cause, or the logging error if the row could not be written.
+// Never log the password; meta.phone is the attempted number (valid 10-digit format only, so the log stays bounded).
+func (s *Service) loginFailed(ctx context.Context, phone, reason string, cause error) error {
+	err := s.tx(ctx, func(tx pgx.Tx) error {
+		_, err := s.event(ctx, tx, Event{Action: "auth.login_failed", EntityType: "user",
+			Summary: fmt.Sprintf("Failed sign-in for %s", MaskPhone(phone)),
+			Meta:    map[string]any{"phone": phone, "app": actorOf(ctx).app, "reason": reason}})
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return cause
+}
+
+func (s *Service) newSession(ctx context.Context, u User, family, method string) (*Session, error) {
 	var sess *Session
 	err := s.tx(ctx, func(tx pgx.Tx) (err error) {
 		if err = setActorID(ctx, tx, u.ID); err != nil {
 			return err
 		}
-		sess, err = s.issue(ctx, tx, u, family)
+		if sess, err = s.issue(ctx, tx, u, family); err != nil {
+			return err
+		}
+		_, err = s.event(ctx, tx, Event{Action: "auth.login_succeeded", EntityType: "user", EntityID: u.ID,
+			Summary: fmt.Sprintf("%s signed in (%s)", u.Name, MaskPhone(u.Phone)),
+			Meta:    map[string]any{"phone": u.Phone, "app": actorOf(ctx).app, "method": method}})
 		return err
 	})
 	if err != nil {

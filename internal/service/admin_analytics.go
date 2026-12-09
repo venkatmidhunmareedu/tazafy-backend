@@ -11,15 +11,14 @@ import (
 
 // Thresholds holds every analytics cutoff in one place.
 type Thresholds struct {
-	PlacedMin, ReadyMin, ArrivedMin int           // stuck after this many minutes
-	FlagOrders                      int           // distinct refused/not_found orders to flag a customer
-	FlagWindow                      time.Duration // look-back for flagging
-	BurstFails                      int           // failed logins from one phone ...
-	BurstWindow                     time.Duration // ... within this window
-	BurstLookback                   time.Duration // bursts shown on Needs attention
+	FlagOrders    int           // distinct refused/not_found orders to flag a customer
+	FlagWindow    time.Duration // look-back for flagging
+	BurstFails    int           // failed logins from one phone ...
+	BurstWindow   time.Duration // ... within this window
+	BurstLookback time.Duration // bursts shown on Needs attention
 }
 
-var AnalyticsThresholds = Thresholds{PlacedMin: 15, ReadyMin: 20, ArrivedMin: 20, FlagOrders: 2,
+var AnalyticsThresholds = Thresholds{FlagOrders: 2,
 	FlagWindow: 30 * 24 * time.Hour, BurstFails: 5, BurstWindow: 10 * time.Minute, BurstLookback: 24 * time.Hour}
 
 // IST has no DST, so a fixed zone is exact and needs no tzdata on the host.
@@ -346,6 +345,42 @@ type RiderStat struct {
 	AvgDeliverSec *float64 `json:"avg_deliver_sec"` // avg delivered_at - picked_up_at; null when unknown
 }
 
+// RiderOverall is the all-rider total for the period.
+type RiderOverall struct {
+	Delivered     int      `json:"delivered"`
+	Failed        int      `json:"failed"`
+	FailureRate   float64  `json:"failure_rate"`
+	AvgDeliverSec *float64 `json:"avg_deliver_sec"`
+}
+
+// RiderStats is the GET /analytics/riders response.
+type RiderStats struct {
+	Items   []RiderStat  `json:"items"`
+	Overall RiderOverall `json:"overall"`
+}
+
+// AnalyticsRiderStats returns the per-rider list plus the overall totals for the period.
+func (s *Service) AnalyticsRiderStats(ctx context.Context, period string) (*RiderStats, error) {
+	items, err := s.AnalyticsRiders(ctx, period)
+	if err != nil {
+		return nil, err
+	}
+	cur, _, _ := PeriodRanges(period, time.Now())
+	o := RiderOverall{}
+	err = s.Pool.QueryRow(ctx, `select count(*) filter (where d.status = 'delivered'), count(*) filter (where d.status = 'failed'),
+		(avg(extract(epoch from d.delivered_at - d.picked_up_at)) filter (where d.status = 'delivered' and d.picked_up_at is not null))::float8
+		from deliveries d where d.rider_id is not null and (
+			(d.status = 'delivered' and d.delivered_at >= $1 and d.delivered_at < $2) or
+			(d.status = 'failed' and d.failed_at >= $1 and d.failed_at < $2))`, cur.From, cur.To).Scan(&o.Delivered, &o.Failed, &o.AvgDeliverSec)
+	if err != nil {
+		return nil, err
+	}
+	if n := o.Delivered + o.Failed; n > 0 {
+		o.FailureRate = float64(o.Failed) / float64(n)
+	}
+	return &RiderStats{Items: items, Overall: o}, nil
+}
+
 // AnalyticsRiders lists riders with activity in the period.
 func (s *Service) AnalyticsRiders(ctx context.Context, period string) ([]RiderStat, error) {
 	cur, _, err := PeriodRanges(period, time.Now())
@@ -384,7 +419,8 @@ type StuckOrder struct {
 	OrderNumber int       `json:"order_number"`
 	MerchantID  string    `json:"merchant_id"`
 	Shop        string    `json:"shop"`
-	Kind        string    `json:"kind"` // placed | ready | arrived
+	Kind        string    `json:"kind"`   // placed | ready | arrived
+	Status      string    `json:"status"` // the order's current status, e.g. packing
 	Since       time.Time `json:"since"`
 	Minutes     int       `json:"minutes"`
 }
@@ -403,23 +439,23 @@ type Attention struct {
 }
 
 // stuckSQL: rows with null status times never match (null comparison is not true).
-const stuckSQL = `select o.id, o.order_number, o.merchant_id, m.name, k.kind, k.since, floor(extract(epoch from now() - k.since) / 60)::int
+const stuckSQL = `select o.id, o.order_number, o.merchant_id, m.name, k.kind, o.status, k.since, floor(extract(epoch from now() - k.since) / 60)::int
 	from (
 		select o.id oid, 'placed' kind, o.created_at since from orders o
-			where o.status = 'placed' and o.created_at < now() - make_interval(mins => $1)
+			where o.status = 'placed' and o.created_at < now() - make_interval(secs => $1)
 		union all
 		select o.id, 'ready', o.ready_at from orders o
-			where o.status = 'ready' and o.ready_at < now() - make_interval(mins => $2)
+			where o.status = 'ready' and o.ready_at < now() - make_interval(secs => $2)
 			and not exists (select 1 from deliveries d where d.order_id = o.id and d.status in ('accepted', 'picked_up', 'arrived', 'delivered'))
 		union all
 		select d.order_id, 'arrived', d.arrived_at from deliveries d
-			where d.status = 'arrived' and d.arrived_at < now() - make_interval(mins => $3)
+			where d.status = 'arrived' and d.arrived_at < now() - make_interval(secs => $3)
 	) k join orders o on o.id = k.oid join merchants m on m.id = o.merchant_id
 	order by k.since, o.id`
 
 func (s *Service) StuckOrders(ctx context.Context) ([]StuckOrder, error) {
-	t := AnalyticsThresholds
-	rows, err := s.Pool.Query(ctx, stuckSQL, t.PlacedMin, t.ReadyMin, t.ArrivedMin)
+	st := s.stuck()
+	rows, err := s.Pool.Query(ctx, stuckSQL, st.Placed.Seconds(), st.Ready.Seconds(), st.Arrived.Seconds())
 	if err != nil {
 		return nil, err
 	}
@@ -427,7 +463,7 @@ func (s *Service) StuckOrders(ctx context.Context) ([]StuckOrder, error) {
 	out := []StuckOrder{}
 	for rows.Next() {
 		var x StuckOrder
-		if err := rows.Scan(&x.OrderID, &x.OrderNumber, &x.MerchantID, &x.Shop, &x.Kind, &x.Since, &x.Minutes); err != nil {
+		if err := rows.Scan(&x.OrderID, &x.OrderNumber, &x.MerchantID, &x.Shop, &x.Kind, &x.Status, &x.Since, &x.Minutes); err != nil {
 			return nil, err
 		}
 		out = append(out, x)

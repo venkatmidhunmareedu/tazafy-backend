@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,6 +31,7 @@ type ActivityEntry struct {
 	Meta         map[string]any  `json:"meta,omitempty"`
 	DirectChange bool            `json:"direct_change,omitempty"` // a change made outside the app ("Direct database change")
 	Details      []ActivityEntry `json:"details,omitempty"`
+	Txid         string          `json:"txid"` // entries of one transaction share it
 	txid         int64
 }
 
@@ -71,6 +73,7 @@ func scanEntry(row pgx.Row) (ActivityEntry, error) {
 	var e ActivityEntry
 	err := row.Scan(&e.ID, &e.At, &e.txid, &e.Kind, &e.Action, &e.ActorID, &e.ActorName, &e.ActorRole, &e.App, &e.MerchantID,
 		&e.EntityType, &e.EntityID, &e.Summary, &e.Before, &e.After, &e.Meta)
+	e.Txid = strconv.FormatInt(e.txid, 10)
 	return e, err
 }
 
@@ -139,7 +142,9 @@ func (s *Service) AdminActivity(ctx context.Context, f ActivityFilter, cursor st
 	eq("a.entity_type", f.EntityType)
 	eq("a.entity_id", f.EntityID)
 	eq("a.merchant_id::text", f.MerchantID)
-	eq("a.app", f.App)
+	if f.App != "" {
+		where = append(where, "a.app = any("+args.add(strings.Split(f.App, ","))+"::text[])")
+	}
 	if f.ActorRole != "" {
 		var roles []string
 		for _, r := range strings.Split(f.ActorRole, ",") {

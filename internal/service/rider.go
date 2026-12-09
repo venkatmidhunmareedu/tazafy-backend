@@ -27,14 +27,19 @@ type RiderState struct {
 	UserID   string `json:"-"`
 }
 
-const riderSQL = `select r.id, u.name, r.is_online, u.id from riders r join users u on u.id = r.user_id `
+var errRiderDisabled = fail(http.StatusForbidden, "rider_disabled", "Rider access has been turned off for this account.")
 
-// RiderFor returns the caller's rider profile, or errForbidden.
+// RiderFor returns the caller's rider profile, errForbidden when there is none, or errRiderDisabled.
 func (s *Service) RiderFor(ctx context.Context, user string) (*RiderState, error) {
 	var r RiderState
-	err := s.Pool.QueryRow(ctx, riderSQL+`where r.user_id = $1`, user).Scan(&r.RiderID, &r.Name, &r.IsOnline, &r.UserID)
+	var off bool
+	err := s.Pool.QueryRow(ctx, `select r.id, u.name, r.is_online, u.id, r.disabled_at is not null from riders r join users u on u.id = r.user_id where r.user_id = $1`, user).
+		Scan(&r.RiderID, &r.Name, &r.IsOnline, &r.UserID, &off)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errForbidden
+	}
+	if err == nil && off {
+		return nil, errRiderDisabled
 	}
 	return &r, err
 }

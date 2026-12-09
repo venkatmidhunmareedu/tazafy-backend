@@ -138,11 +138,14 @@ func TestAnalytics_FailedCODExcludesCancelled(t *testing.T) {
 	if cur(b, "failed_cod") != 1.0 || cur(b, "failed_cod_amount") != "50.00" {
 		t.Errorf("failed cod: %v", b)
 	}
-	var riders []struct {
-		Delivered, Failed int
-		FailureRate       float64 `json:"failure_rate"`
+	var rr struct {
+		Items []struct {
+			Delivered, Failed int
+			FailureRate       float64 `json:"failure_rate"`
+		} `json:"items"`
 	}
-	a.raw("riders?period=today", &riders)
+	a.raw("riders?period=today", &rr)
+	riders := rr.Items
 	if len(riders) != 1 || riders[0].Failed != 1 || riders[0].Delivered != 1 || riders[0].FailureRate != 0.5 {
 		t.Errorf("riders: %+v", riders)
 	}
@@ -302,10 +305,13 @@ func TestAnalytics_SeriesAndNewCustomers(t *testing.T) {
 	if cur(b, "new_customers") != 1.0 {
 		t.Errorf("new customers: %v", b)
 	}
-	var riders []struct {
-		AvgDeliverSec *float64 `json:"avg_deliver_sec"`
+	var rr struct {
+		Items []struct {
+			AvgDeliverSec *float64 `json:"avg_deliver_sec"`
+		} `json:"items"`
 	}
-	a.raw("riders?period=today", &riders)
+	a.raw("riders?period=today", &rr)
+	riders := rr.Items
 	if len(riders) != 1 || riders[0].AvgDeliverSec == nil || *riders[0].AvgDeliverSec != 1800 {
 		t.Errorf("riders avg: %+v", riders)
 	}

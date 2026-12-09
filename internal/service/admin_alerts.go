@@ -83,9 +83,6 @@ type AlertConfig struct {
 	RetryEvery   time.Duration // default 1m
 	RetryWindow  time.Duration // give up (alert.failed) after this, default 1h
 	ReceiptDelay time.Duration // wait before asking Expo for receipts, default 15m
-	StuckPlaced  time.Duration // default 15m
-	StuckReady   time.Duration // default 20m
-	StuckArrived time.Duration // default 20m
 }
 
 func (c *AlertConfig) defaults() {
@@ -108,9 +105,6 @@ func (c *AlertConfig) defaults() {
 	d(&c.RetryEvery, time.Minute)
 	d(&c.RetryWindow, time.Hour)
 	d(&c.ReceiptDelay, 15*time.Minute)
-	d(&c.StuckPlaced, 15*time.Minute)
-	d(&c.StuckReady, 20*time.Minute)
-	d(&c.StuckArrived, 20*time.Minute)
 }
 
 // alert is one condition instance. Key identifies it for dedupe; Body must never hold names, phones or addresses.
@@ -295,6 +289,7 @@ func (e *AlertEngine) flaggedCustomers(ctx context.Context, now time.Time) ([]al
 // Stuck orders: placed too long, ready with no accepted delivery, or arrived without delivering. Once per order and
 // state. Only the last 12 hours are looked at, so old data does not flood the first run.
 func (e *AlertEngine) stuckOrders(ctx context.Context, now time.Time) ([]alert, error) {
+	st := e.s.stuck()
 	rows, err := e.s.Pool.Query(ctx, `
 		select o.id::text, o.order_number, 'placed', o.created_at from orders o
 		  where o.status = 'placed' and o.created_at <= $1::timestamptz - make_interval(secs => $2) and o.created_at > $1::timestamptz - interval '12 hours'
@@ -305,7 +300,7 @@ func (e *AlertEngine) stuckOrders(ctx context.Context, now time.Time) ([]alert, 
 		union all
 		select o.id::text, o.order_number, 'arrived', d.arrived_at from deliveries d join orders o on o.id = d.order_id
 		  where d.status = 'arrived' and d.arrived_at <= $1::timestamptz - make_interval(secs => $4) and d.arrived_at > $1::timestamptz - interval '12 hours'`,
-		now, e.cfg.StuckPlaced.Seconds(), e.cfg.StuckReady.Seconds(), e.cfg.StuckArrived.Seconds())
+		now, st.Placed.Seconds(), st.Ready.Seconds(), st.Arrived.Seconds())
 	if err != nil {
 		return nil, err
 	}

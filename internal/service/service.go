@@ -43,6 +43,19 @@ type Service struct {
 	StrikeLimit     int    // default 3
 	CodeMaxAttempts int    // default 5
 	EventsChannel   string // default tazafy_orders
+	Stuck           StuckThresholds
+}
+
+// StuckThresholds is the single source for "stuck order" cutoffs (admin orders list, analytics attention, alerts).
+// Zero values take the defaults 15m / 20m / 20m.
+type StuckThresholds struct {
+	Placed  time.Duration // a 'placed' order is stuck after this
+	Ready   time.Duration // a 'ready' order with no accepted delivery
+	Arrived time.Duration // an 'arrived' delivery not completed
+}
+
+func (s *Service) stuck() StuckThresholds {
+	return StuckThresholds{cmp.Or(s.Stuck.Placed, 15*time.Minute), cmp.Or(s.Stuck.Ready, 20*time.Minute), cmp.Or(s.Stuck.Arrived, 20*time.Minute)}
 }
 
 func (s *Service) channel() string {

@@ -46,6 +46,7 @@ func main() {
 		StrikeLimit:     cfg.StrikeLimit,
 		CodeMaxAttempts: cfg.CodeMaxAttempts,
 		EventsChannel:   cfg.EventsChannel,
+		Stuck:           service.StuckThresholds{Placed: cfg.StuckPlaced, Ready: cfg.StuckReady, Arrived: cfg.StuckArrived},
 	}
 	hub := realtime.NewHub(cfg.DatabaseURL, cfg.EventsChannel)
 
@@ -66,7 +67,7 @@ func main() {
 			return
 		}
 		svc.RunAdminAlerts(ctx, service.AlertConfig{ExpoURL: cfg.ExpoPushURL, ExpoToken: cfg.ExpoAccessToken, Interval: cfg.AlertInterval,
-			RetryWindow: cfg.AlertRetryWindow, StuckPlaced: cfg.StuckPlaced, StuckReady: cfg.StuckReady, StuckArrived: cfg.StuckArrived}, log.Printf)
+			RetryWindow: cfg.AlertRetryWindow}, log.Printf)
 	}()
 
 	srv := &http.Server{
