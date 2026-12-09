@@ -50,7 +50,7 @@ func main() {
 	hub := realtime.NewHub(cfg.DatabaseURL, cfg.EventsChannel)
 
 	var jobs sync.WaitGroup
-	jobs.Add(2)
+	jobs.Add(3)
 	go func() {
 		defer jobs.Done()
 		hub.Run(ctx) // on ctx end it closes every event stream, so Shutdown does not wait on them
@@ -58,6 +58,15 @@ func main() {
 	go func() {
 		defer jobs.Done()
 		svc.RunAcceptTimeout(ctx, cfg.OrderAcceptTimeout, time.Minute, log.Printf)
+	}()
+
+	go func() {
+		defer jobs.Done()
+		if !cfg.AdminAlerts {
+			return
+		}
+		svc.RunAdminAlerts(ctx, service.AlertConfig{ExpoURL: cfg.ExpoPushURL, ExpoToken: cfg.ExpoAccessToken, Interval: cfg.AlertInterval,
+			RetryWindow: cfg.AlertRetryWindow, StuckPlaced: cfg.StuckPlaced, StuckReady: cfg.StuckReady, StuckArrived: cfg.StuckArrived}, log.Printf)
 	}()
 
 	srv := &http.Server{

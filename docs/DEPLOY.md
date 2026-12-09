@@ -113,3 +113,17 @@ Merchants upload product photos to the API, which stores them as files in `UPLOA
   links saved on products. If left empty the API uses the host of the upload request.
 - Include the volume in backups together with the database.
 - The reverse proxy must allow request bodies of at least 6 MB on `/v1/merchant/*/uploads/product-image`.
+
+## Admin live updates and push alerts (added 2026-12-09)
+
+- `GET /v1/admin/live` is a long-lived SSE stream for the admin app (same proxy rule as the other streams: no response
+  buffering). Each stream holds one dedicated Postgres connection for LISTEN, so a handful of admins is fine; it is
+  not drawn from the request pool's idle budget, so keep `max_connections` comfortably above the pool size.
+- The API runs a background alert job (`ADMIN_ALERTS=true`, on by default). It checks every `ALERT_INTERVAL` for a
+  failed-login burst, a newly flagged customer and stuck orders, and pushes them to registered admin devices through
+  `https://exp.host/--/api/v2/push` (the API container needs outbound HTTPS to exp.host). Failed pushes retry every
+  minute for `ALERT_RETRY_WINDOW`, then `alert.failed` is logged; delivered ones log `alert.sent`.
+- `EXPO_ACCESS_TOKEN` is optional; set it only if you turn on enhanced push security in the Expo project.
+- Android needs the FCM service-account key registered with Expo (`eas credentials`) and a development/EAS build of the
+  admin app; remote push does not work in Expo Go.
+- Alert state lives in memory: a restart re-detects anything not yet logged as `alert.sent`/`alert.failed`.
