@@ -17,7 +17,8 @@ func (a *API) requireRider(next http.Handler) http.Handler {
 			writeErr(w, err)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), riderKey{}, rd)))
+		ctx := service.WithRole(r.Context(), "rider")
+		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, riderKey{}, rd)))
 	})
 }
 

@@ -56,9 +56,16 @@ func (s *Service) strikeLimit() int { return cmp.Or(s.StrikeLimit, 3) }
 
 func (s *Service) codeMaxAttempts() int { return cmp.Or(s.CodeMaxAttempts, 5) }
 
-// tx runs fn in a transaction (commit on nil, rollback otherwise).
+// tx runs fn in a transaction (commit on nil, rollback otherwise). It is the only write path: it first tags the
+// transaction with the actor, role and app from ctx, which the activity_log triggers read.
 func (s *Service) tx(ctx context.Context, fn func(pgx.Tx) error) error {
-	return pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{}, fn)
+	return pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		a := actorOf(ctx)
+		if err := SetActorTx(ctx, tx, a.id, a.role, a.app); err != nil {
+			return err
+		}
+		return fn(tx)
+	})
 }
 
 func isUnique(err error, constraint string) bool {

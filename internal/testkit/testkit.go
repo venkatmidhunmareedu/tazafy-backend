@@ -87,6 +87,12 @@ func (e *Env) Rider(phone string) (riderID, userID, token string) {
 // Do performs a request through the real router and returns status and decoded JSON body (nil when empty).
 func (e *Env) Do(method, path, token string, body any) (int, map[string]any) {
 	e.T.Helper()
+	return e.DoApp(method, path, token, "", body)
+}
+
+// DoApp is Do with the X-Tazafy-App header set (omitted when app is empty).
+func (e *Env) DoApp(method, path, token, app string, body any) (int, map[string]any) {
+	e.T.Helper()
 	var rd *bytes.Reader
 	switch b := body.(type) {
 	case nil:
@@ -103,6 +109,9 @@ func (e *Env) Do(method, path, token string, body any) (int, map[string]any) {
 	req := httptest.NewRequest(method, path, rd)
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if app != "" {
+		req.Header.Set("X-Tazafy-App", app)
 	}
 	rec := httptest.NewRecorder()
 	e.Handler.ServeHTTP(rec, req)

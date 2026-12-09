@@ -40,7 +40,11 @@ func (s *Service) RiderFor(ctx context.Context, user string) (*RiderState, error
 }
 
 func (s *Service) SetOnline(ctx context.Context, r *RiderState, online bool) (*RiderState, error) {
-	if _, err := s.Pool.Exec(ctx, `update riders set is_online = $2 where id = $1`, r.RiderID, online); err != nil {
+	err := s.tx(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update riders set is_online = $2 where id = $1`, r.RiderID, online)
+		return err
+	})
+	if err != nil {
 		return nil, err
 	}
 	r.IsOnline = online
@@ -51,9 +55,11 @@ func (s *Service) RecordLocation(ctx context.Context, r *RiderState, lat, lng fl
 	if lat < -90 || lat > 90 || lng < -180 || lng > 180 {
 		return invalid("lat and lng must be in range.")
 	}
-	_, err := s.Pool.Exec(ctx, `with u as (update riders set last_lat = $2, last_lng = $3, last_seen_at = now() where id = $1)
-		insert into rider_locations (rider_id, lat, lng) values ($1, $2, $3)`, r.RiderID, lat, lng)
-	return err
+	return s.tx(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `with u as (update riders set last_lat = $2, last_lng = $3, last_seen_at = now() where id = $1)
+			insert into rider_locations (rider_id, lat, lng) values ($1, $2, $3)`, r.RiderID, lat, lng)
+		return err
+	})
 }
 
 type RiderDelivery struct {

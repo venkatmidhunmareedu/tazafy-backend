@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/term"
 
 	"github.com/venkatmidhunmareedu/tazafy-backend/internal/admin"
@@ -41,25 +42,30 @@ func main() {
 	}
 	defer pool.Close()
 
+	// Each command is one transaction tagged as the CLI for the activity log. Output is printed after commit.
+	run := func(fn func(pgx.Tx) error) { check(admin.InTx(ctx, pool, fn)) }
 	switch cmd {
 	case "list-merchants":
-		ms, err := admin.ListMerchants(ctx, pool)
-		check(err)
+		var ms []admin.Merchant
+		run(func(tx pgx.Tx) (err error) { ms, err = admin.ListMerchants(ctx, tx); return })
 		for _, m := range ms {
 			fmt.Printf("%s  %s\n", m.ID, m.Name)
 		}
 	case "create-merchant":
-		id, err := admin.CreateMerchant(ctx, pool, *name)
-		check(err)
+		var id string
+		run(func(tx pgx.Tx) (err error) { id, err = admin.CreateMerchant(ctx, tx, *name); return })
 		fmt.Println(id)
 	case "create-staff":
-		check(admin.CreateStaff(ctx, pool, *phone, *name, *merchant, *role, readPassword()))
+		pw := readPassword()
+		run(func(tx pgx.Tx) error { return admin.CreateStaff(ctx, tx, *phone, *name, *merchant, *role, pw) })
 		fmt.Println("ok")
 	case "create-rider":
-		check(admin.CreateRider(ctx, pool, *phone, *name, readPassword()))
+		pw := readPassword()
+		run(func(tx pgx.Tx) error { return admin.CreateRider(ctx, tx, *phone, *name, pw) })
 		fmt.Println("ok")
 	case "set-password":
-		check(admin.SetPassword(ctx, pool, *phone, readPassword()))
+		pw := readPassword()
+		run(func(tx pgx.Tx) error { return admin.SetPassword(ctx, tx, *phone, pw) })
 		fmt.Println("ok")
 	default:
 		log.Fatalf("unknown command %q", cmd)

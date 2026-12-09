@@ -76,6 +76,9 @@ func (s *Service) GoogleSignIn(ctx context.Context, idToken, phone, name string)
 			if err := tx.QueryRow(ctx, `insert into users (phone, name) values ($1, $2) returning id`, phone, name).Scan(&u.ID); err != nil {
 				return err
 			}
+			if err := setActorID(ctx, tx, u.ID); err != nil { // the users row above is 'system'; everything after is the new user
+				return err
+			}
 			_, err := tx.Exec(ctx, `insert into auth_identities (user_id, provider, subject) values ($1, 'google', $2)`, u.ID, sub)
 			return err
 		})
@@ -137,7 +140,14 @@ func (s *Service) PasswordLogin(ctx context.Context, phone, password string, fai
 }
 
 func (s *Service) newSession(ctx context.Context, u User, family string) (*Session, error) {
-	sess, err := s.issue(ctx, s.Pool, u, family)
+	var sess *Session
+	err := s.tx(ctx, func(tx pgx.Tx) (err error) {
+		if err = setActorID(ctx, tx, u.ID); err != nil {
+			return err
+		}
+		sess, err = s.issue(ctx, tx, u, family)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -173,6 +183,9 @@ func (s *Service) Refresh(ctx context.Context, token string) (*Session, error) {
 		if err != nil {
 			return err
 		}
+		if err := setActorID(ctx, tx, u.ID); err != nil {
+			return err
+		}
 		if revoked {
 			reuse = true // commit the family revocation, then report 401
 			_, err := tx.Exec(ctx, `update refresh_tokens set revoked_at = now() where family_id = $1 and revoked_at is null`, family)
@@ -201,9 +214,11 @@ func (s *Service) Refresh(ctx context.Context, token string) (*Session, error) {
 
 // Logout revokes the token's family. Unknown tokens are ignored.
 func (s *Service) Logout(ctx context.Context, token string) error {
-	_, err := s.Pool.Exec(ctx, `update refresh_tokens set revoked_at = now()
-		where revoked_at is null and family_id in (select family_id from refresh_tokens where token_hash = $1)`, auth.HashToken(token))
-	return err
+	return s.tx(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update refresh_tokens set revoked_at = now()
+			where revoked_at is null and family_id in (select family_id from refresh_tokens where token_hash = $1)`, auth.HashToken(token))
+		return err
+	})
 }
 
 type dbExec interface {

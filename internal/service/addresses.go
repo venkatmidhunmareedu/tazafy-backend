@@ -64,6 +64,8 @@ func (s *Service) CreateAddress(ctx context.Context, userID, label string, lat, 
 
 // LogAppError stores a client diagnostic; callers cap field lengths first.
 func (s *Service) LogAppError(ctx context.Context, key *string, errorType string, phone, text *string) error {
-	_, err := s.Pool.Exec(ctx, `insert into app_errors (idempotency_key, error_type, phone, context) values ($1, $2, $3, $4)`, key, errorType, phone, text)
-	return err
+	return s.tx(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `insert into app_errors (idempotency_key, error_type, phone, context) values ($1, $2, $3, $4)`, key, errorType, phone, text)
+		return err
+	})
 }

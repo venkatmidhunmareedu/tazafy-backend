@@ -448,6 +448,7 @@ func (s *Service) RunAcceptTimeout(ctx context.Context, timeout, interval time.D
 	if timeout <= 0 {
 		return
 	}
+	ctx = WithSystem(ctx)
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {

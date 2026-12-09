@@ -107,8 +107,18 @@ func (s *Service) CreateProduct(ctx context.Context, merchant string, in Product
 	if in.StockQty == nil || *in.StockQty < 0 || *in.StockQty > maxStock {
 		return nil, invalid(fmt.Sprintf("stock_qty must be an integer from 0 to %d.", maxStock))
 	}
-	return s.changed(ctx, merchant)(scanProduct(s.Pool.QueryRow(ctx, `insert into products (merchant_id, category, name, description, price, unit, stock_qty, image_url)
-		values ($1, $2, $3, $4, $5::text::numeric, $6, $7, $8) returning `+productCols, merchant, cat, name, desc, pr, unit, *in.StockQty, img)))
+	return s.changed(ctx, merchant)(s.writeProduct(ctx, `insert into products (merchant_id, category, name, description, price, unit, stock_qty, image_url)
+		values ($1, $2, $3, $4, $5::text::numeric, $6, $7, $8) returning `+productCols, merchant, cat, name, desc, pr, unit, *in.StockQty, img))
+}
+
+// writeProduct runs one insert/update ... returning product statement in a transaction.
+func (s *Service) writeProduct(ctx context.Context, sql string, args ...any) (*Product, error) {
+	var p *Product
+	err := s.tx(ctx, func(tx pgx.Tx) (err error) {
+		p, err = scanProduct(tx.QueryRow(ctx, sql, args...))
+		return err
+	})
+	return p, err
 }
 
 // changed passes a product write's result through, announcing the catalog change when it succeeded.
@@ -180,7 +190,7 @@ func (s *Service) PatchProduct(ctx context.Context, merchant, pid string, in map
 	if len(sets) == 0 {
 		return nil, invalid("Nothing to update.")
 	}
-	return s.changed(ctx, merchant)(scanProduct(s.Pool.QueryRow(ctx, `update products set `+strings.Join(sets, ", ")+` where id = $1 and merchant_id = $2 returning `+productCols, args...)))
+	return s.changed(ctx, merchant)(s.writeProduct(ctx, `update products set `+strings.Join(sets, ", ")+` where id = $1 and merchant_id = $2 returning `+productCols, args...))
 }
 
 type StockInput struct {
@@ -192,8 +202,8 @@ func (s *Service) AdjustStock(ctx context.Context, merchant, pid string, in Stoc
 	if in.Delta == 0 || in.Delta > maxStock || in.Delta < -maxStock {
 		return nil, invalid("delta must be a non-zero integer.")
 	}
-	p, err := scanProduct(s.Pool.QueryRow(ctx, `update products set stock_qty = stock_qty + $3
-		where id = $1 and merchant_id = $2 and stock_qty + $3 between 0 and $4 returning `+productCols, pid, merchant, in.Delta, maxStock))
+	p, err := s.writeProduct(ctx, `update products set stock_qty = stock_qty + $3
+		where id = $1 and merchant_id = $2 and stock_qty + $3 between 0 and $4 returning `+productCols, pid, merchant, in.Delta, maxStock)
 	if errors.Is(err, errMissing) {
 		var exists bool
 		if e := s.Pool.QueryRow(ctx, `select exists (select 1 from products where id = $1 and merchant_id = $2)`, pid, merchant).Scan(&exists); e != nil {
@@ -236,15 +246,18 @@ func (s *Service) SetTrust(ctx context.Context, merchant, user string, in TrustI
 	if in.TrustLevel != "unknown" && in.TrustLevel != "trusted" && in.TrustLevel != "blocked" {
 		return nil, invalid("trust_level must be unknown, trusted or blocked.")
 	}
-	tag, err := s.Pool.Exec(ctx, `update merchant_customers set trust_level = $3::text,
-			trusted_at = case $3::text when 'trusted' then now() when 'unknown' then null else trusted_at end,
-			strikes = case when $3::text = 'blocked' then strikes else 0 end
-		where merchant_id = $1 and user_id = $2`, merchant, user, in.TrustLevel)
+	err := s.tx(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `update merchant_customers set trust_level = $3::text,
+				trusted_at = case $3::text when 'trusted' then now() when 'unknown' then null else trusted_at end,
+				strikes = case when $3::text = 'blocked' then strikes else 0 end
+			where merchant_id = $1 and user_id = $2`, merchant, user, in.TrustLevel)
+		if err == nil && tag.RowsAffected() == 0 {
+			return errMissing
+		}
+		return err
+	})
 	if err != nil {
 		return nil, err
-	}
-	if tag.RowsAffected() == 0 {
-		return nil, errMissing
 	}
 	var c MerchantCustomer
 	err = s.Pool.QueryRow(ctx, customerSQL+`where mc.merchant_id = $1 and mc.user_id = $2`, merchant, user).Scan(&c.UserID, &c.Name, &c.Phone, &c.TrustLevel, &c.Strikes)

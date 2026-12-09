@@ -22,11 +22,12 @@ func (a *API) requireMember(next http.Handler) http.Handler {
 			writeErr(w, &service.Error{Status: http.StatusForbidden, Code: "forbidden", Message: "You do not have access to this."})
 			return
 		}
-		if err := a.svc.RequireMember(r.Context(), userID(r), mid); err != nil {
+		role, err := a.svc.RequireMember(r.Context(), userID(r), mid)
+		if err != nil {
 			writeErr(w, err)
 			return
 		}
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, r.WithContext(service.WithRole(r.Context(), "shop_"+role))) // shop_owner | shop_staff
 	})
 }
 

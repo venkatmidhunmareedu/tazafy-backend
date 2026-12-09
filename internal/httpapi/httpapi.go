@@ -79,18 +79,19 @@ func New(svc *service.Service, o Options) http.Handler {
 	})
 	r.Get("/uploads/{name}", a.serveUpload)
 	r.Route("/v1", func(r chi.Router) {
+		r.Use(tagApp)
 		r.Get("/catalog", a.catalog)
 		r.Get("/events", a.customerEvents)
 		r.With(a.ipLimit(a.appErrIP)).Post("/app-errors", a.appError)
 		r.Group(func(r chi.Router) {
-			r.Use(a.ipLimit(a.authIP))
+			r.Use(a.ipLimit(a.authIP), roleIs("system")) // the user is unknown until the service finds them
 			r.Post("/auth/google", a.googleSignIn)
 			r.Post("/auth/login", a.login)
 			r.Post("/auth/refresh", a.refresh)
 			r.Post("/auth/logout", a.logout)
 		})
 		r.Group(func(r chi.Router) {
-			r.Use(a.requireUser)
+			r.Use(a.requireUser) // actor role 'customer'; the merchant, rider (and later admin) groups below override it
 			r.Get("/me", a.me)
 			r.Post("/orders", a.placeOrder)
 			r.Get("/orders", a.listOrders)
@@ -213,6 +214,22 @@ func (a *API) ipLimit(l *ratelimit.Keyed) func(http.Handler) http.Handler {
 	}
 }
 
+// tagApp records the X-Tazafy-App header for the activity log; a missing or unknown value never fails the request.
+func tagApp(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(service.WithApp(r.Context(), r.Header.Get("X-Tazafy-App"))))
+	})
+}
+
+// roleIs sets the actor role for a route group. Roles come from the route group, never from the user record.
+func roleIs(role string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(service.WithRole(r.Context(), role)))
+		})
+	}
+}
+
 // requireUser authenticates the bearer token and loads the user; blocked users get 403.
 func (a *API) requireUser(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -241,7 +258,8 @@ func (a *API) requireUser(next http.Handler) http.Handler {
 			writeErr(w, &service.Error{Status: http.StatusForbidden, Code: "account_blocked", Message: "This account is blocked."})
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, id)))
+		ctx := service.WithRole(service.WithActorID(r.Context(), id), "customer")
+		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, ctxKey{}, id)))
 	})
 }
 

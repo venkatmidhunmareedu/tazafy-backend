@@ -63,16 +63,14 @@ func (s *Service) Shops(ctx context.Context, user string) ([]Shop, error) {
 	return out, rows.Err()
 }
 
-// RequireMember returns errForbidden unless user is a member of merchant.
-func (s *Service) RequireMember(ctx context.Context, user, merchant string) error {
-	var ok bool
-	if err := s.Pool.QueryRow(ctx, `select exists (select 1 from merchant_members where user_id = $1 and merchant_id = $2)`, user, merchant).Scan(&ok); err != nil {
-		return err
+// RequireMember returns the user's role in merchant ("owner" or "staff"), or errForbidden for non-members.
+func (s *Service) RequireMember(ctx context.Context, user, merchant string) (string, error) {
+	var role string
+	err := s.Pool.QueryRow(ctx, `select role from merchant_members where user_id = $1 and merchant_id = $2`, user, merchant).Scan(&role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", errForbidden
 	}
-	if !ok {
-		return errForbidden
-	}
-	return nil
+	return role, err
 }
 
 type ShopPatch struct {
@@ -105,8 +103,12 @@ func (s *Service) PatchShop(ctx context.Context, user, merchant string, in ShopP
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.Pool.Exec(ctx, `update merchants set is_open = coalesce($2, is_open), cod_cap_unknown = coalesce($3::text::numeric, cod_cap_unknown),
-		min_order_amount = coalesce($4::text::numeric, min_order_amount) where id = $1`, merchant, in.IsOpen, cap, minOrder); err != nil {
+	err = s.tx(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update merchants set is_open = coalesce($2, is_open), cod_cap_unknown = coalesce($3::text::numeric, cod_cap_unknown),
+			min_order_amount = coalesce($4::text::numeric, min_order_amount) where id = $1`, merchant, in.IsOpen, cap, minOrder)
+		return err
+	})
+	if err != nil {
 		return nil, err
 	}
 	s.catalogChangedNow(ctx, merchant)
