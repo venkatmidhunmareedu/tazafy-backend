@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
@@ -23,9 +24,10 @@ type Product struct {
 
 type Catalog struct {
 	Merchant struct {
-		ID     string `json:"id"`
-		Name   string `json:"name"`
-		IsOpen bool   `json:"is_open"`
+		ID             string      `json:"id"`
+		Name           string      `json:"name"`
+		IsOpen         bool        `json:"is_open"`
+		MinOrderAmount json.Number `json:"min_order_amount"`
 	} `json:"merchant"`
 	Products []Product `json:"products"`
 }
@@ -35,9 +37,9 @@ var errMerchantNotFound = fail(http.StatusNotFound, "merchant_not_found", "Shop 
 // Catalog returns the active products of merchantID, or of the earliest merchant when empty.
 func (s *Service) Catalog(ctx context.Context, merchantID string) (*Catalog, error) {
 	var c Catalog
-	err := s.Pool.QueryRow(ctx, `select id, name, is_open from merchants
+	err := s.Pool.QueryRow(ctx, `select id, name, is_open, min_order_amount::text from merchants
 		where $1::uuid is null or id = $1 order by created_at, id limit 1`, nullUUID(merchantID)).
-		Scan(&c.Merchant.ID, &c.Merchant.Name, &c.Merchant.IsOpen)
+		Scan(&c.Merchant.ID, &c.Merchant.Name, &c.Merchant.IsOpen, &c.Merchant.MinOrderAmount)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errMerchantNotFound
 	}
@@ -59,6 +61,23 @@ func (s *Service) Catalog(ctx context.Context, merchantID string) (*Catalog, err
 		c.Products = append(c.Products, p)
 	}
 	return &c, rows.Err()
+}
+
+// MerchantID resolves merchantID (empty: the earliest merchant) to an existing shop id.
+func (s *Service) MerchantID(ctx context.Context, merchantID string) (string, error) {
+	var id string
+	err := s.Pool.QueryRow(ctx, `select id from merchants where $1::uuid is null or id = $1 order by created_at, id limit 1`, nullUUID(merchantID)).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", errMerchantNotFound
+	}
+	return id, err
+}
+
+// catalogChangedNow is catalogChanged outside a transaction; a lost event only delays other screens until their next refetch.
+func (s *Service) catalogChangedNow(ctx context.Context, merchant string) {
+	if err := s.catalogChanged(ctx, s.Pool, merchant); err != nil {
+		log.Printf("catalog_updated notify: %v", err)
+	}
 }
 
 func nullUUID(s string) *string {

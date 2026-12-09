@@ -60,3 +60,14 @@ With a Dokploy-managed database use Dokploy's backup feature instead.
 ## Mobile apps
 Rebuild the three apps with `EXPO_PUBLIC_API_URL=https://<your-domain>`. Android release builds refuse plain
 `http://`, so real users need the HTTPS domain.
+
+## Product photos (added 2026-12-09)
+
+Merchants upload product photos to the API, which stores them as files in `UPLOAD_DIR` (`/data/uploads` in the image).
+
+- **Mount a persistent volume at `/data/uploads`.** `docker-compose.yml` declares one named `uploads`. In Dokploy add a
+  volume mount for that path; without it every redeploy deletes all photos while products keep pointing at them.
+- Set `PUBLIC_URL` to the API's public https address (e.g. `https://api.example.com`). It is the prefix of the photo
+  links saved on products. If left empty the API uses the host of the upload request.
+- Include the volume in backups together with the database.
+- The reverse proxy must allow request bodies of at least 6 MB on `/v1/merchant/*/uploads/product-image`.

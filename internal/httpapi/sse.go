@@ -26,6 +26,26 @@ func merchantStream(merchant string) translate {
 			return e.Event, map[string]string{"order_id": e.OrderID}, true
 		case "delivery_updated":
 			return e.Event, map[string]string{"order_id": e.OrderID, "delivery_id": e.DeliveryID}, true
+		case "catalog_updated":
+			return e.Event, struct{}{}, true
+		}
+		return "", nil, false
+	}
+}
+
+// customerStream carries the shop's catalog changes to everyone, plus changes to the signed-in user's own orders.
+func customerStream(merchant, user string) translate {
+	return func(e realtime.Event) (string, any, bool) {
+		switch e.Event {
+		case "catalog_updated":
+			if e.MerchantID == merchant {
+				return e.Event, struct{}{}, true
+			}
+		case "order_placed", "order_updated", "delivery_updated":
+			// AssignOrder also sends delivery_updated to the rider who lost the delivery; the customer needs only one copy.
+			if user != "" && e.CustomerID == user && (e.Event != "delivery_updated" || e.RiderUserID == "") {
+				return "order_updated", map[string]string{"order_id": e.OrderID}, true
+			}
 		}
 		return "", nil, false
 	}
@@ -41,22 +61,64 @@ func riderStream(user string) translate {
 }
 
 func (a *API) merchantEvents(w http.ResponseWriter, r *http.Request) {
-	a.stream(w, r, merchantStream(mid(r)))
+	a.authedStream(w, r, merchantStream(mid(r)))
 }
 
 func (a *API) riderEvents(w http.ResponseWriter, r *http.Request) {
-	a.stream(w, r, riderStream(userID(r)))
+	a.authedStream(w, r, riderStream(userID(r)))
 }
 
-// stream serves one SSE connection until the client leaves, the hub drops it, the access token expires or the server stops.
-func (a *API) stream(w http.ResponseWriter, r *http.Request, tr translate) {
-	if a.hub == nil {
-		writeErr(w, &service.Error{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "Realtime is unavailable."})
+var errUnauthorized = &service.Error{Status: http.StatusUnauthorized, Code: "unauthorized", Message: "Sign in required."}
+
+const maxAnonStreams = 2000
+
+// customerEvents is public: signed-out shoppers get catalog changes only. A bearer token, when sent, must be valid.
+func (a *API) customerEvents(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query().Get("merchant_id")
+	if q != "" {
+		var ok bool
+		if q, ok = parseUUID(q); !ok {
+			writeErr(w, bad("invalid_merchant_id", "merchant_id must be a UUID."))
+			return
+		}
+	}
+	merchant, err := a.svc.MerchantID(r.Context(), q)
+	if err != nil {
+		writeErr(w, err)
 		return
 	}
+	if r.Header.Get("Authorization") != "" {
+		user, exp, err := a.svc.Tokens.ParseExp(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		if err != nil {
+			writeErr(w, errUnauthorized)
+			return
+		}
+		a.stream(w, r, customerStream(merchant, user), exp)
+		return
+	}
+	if a.anonStreams.Add(1) > maxAnonStreams {
+		a.anonStreams.Add(-1)
+		writeErr(w, &service.Error{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "Realtime is busy. Try again shortly."})
+		return
+	}
+	defer a.anonStreams.Add(-1)
+	a.stream(w, r, customerStream(merchant, ""), time.Time{})
+}
+
+func (a *API) authedStream(w http.ResponseWriter, r *http.Request, tr translate) {
 	_, exp, err := a.svc.Tokens.ParseExp(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 	if err != nil {
-		writeErr(w, &service.Error{Status: http.StatusUnauthorized, Code: "unauthorized", Message: "Sign in required."})
+		writeErr(w, errUnauthorized)
+		return
+	}
+	a.stream(w, r, tr, exp)
+}
+
+// stream serves one SSE connection until the client leaves, the hub drops it, the access token expires (exp, when set)
+// or the server stops.
+func (a *API) stream(w http.ResponseWriter, r *http.Request, tr translate, exp time.Time) {
+	if a.hub == nil {
+		writeErr(w, &service.Error{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "Realtime is unavailable."})
 		return
 	}
 	// Subscribe before telling the client the stream is open, so nothing slips in between.
@@ -82,13 +144,17 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request, tr translate) {
 
 	ping := time.NewTicker(a.ssePing)
 	defer ping.Stop()
-	expiry := time.NewTimer(time.Until(exp))
-	defer expiry.Stop()
+	var expired <-chan time.Time // nil (never fires) for anonymous streams
+	if !exp.IsZero() {
+		expiry := time.NewTimer(time.Until(exp))
+		defer expiry.Stop()
+		expired = expiry.C
+	}
 	for {
 		select {
 		case <-r.Context().Done():
 			return
-		case <-expiry.C: // the app reconnects with a fresh token
+		case <-expired: // the app reconnects with a fresh token
 			return
 		case <-ping.C:
 			if !write(": ping\n\n") {

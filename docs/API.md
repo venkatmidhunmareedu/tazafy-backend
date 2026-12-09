@@ -30,7 +30,8 @@ type Me = { id: string; phone: string; name: string; is_rider: boolean;
 ## Customer [step 2]
 | Method | Path | Notes |
 |---|---|---|
-| GET | /v1/catalog?merchant_id= | public. `{merchant:{id,name,is_open}, products: Product[]}` |
+| GET | /v1/catalog?merchant_id= | public. `{merchant:{id,name,is_open,min_order_amount}, products: Product[]}` |
+| GET | /v1/events?merchant_id= | public SSE stream, Bearer optional. See Realtime |
 | POST | /v1/orders | `{idempotency_key, merchant_id?, customer_name?, address, lat?, lng?, items:[{product_id, quantity}]}` → 201 `PlaceOrderResult` |
 | GET | /v1/orders | `OrderSummary[]` (own) |
 | GET | /v1/orders/{id} | `OrderDetail` (own) |
@@ -39,7 +40,7 @@ type Me = { id: string; phone: string; name: string; is_rider: boolean;
 | POST | /v1/app-errors | diagnostics, 204 |
 
 Order errors: `shop_closed` 409, `customer_blocked` 403, `open_order_exists` 409, `product_not_found` 404,
-`out_of_stock` 409, `cod_cap_exceeded` 422, `idempotency_conflict` 409, `not_cancellable` 409.
+`out_of_stock` 409, `cod_cap_exceeded` 422, `below_min_order` 422 (item total under the shop's `min_order_amount`), `idempotency_conflict` 409, `not_cancellable` 409.
 
 ```ts
 type OrderStatus = 'placed' | 'accepted' | 'packing' | 'ready' | 'cancelled';
@@ -55,7 +56,7 @@ Caller must be a member of `{mid}` (else 403 `forbidden`). `delivery_code` is NE
 | Method | Path | Body / query | Response |
 |---|---|---|---|
 | GET | /v1/merchant/shops | — | `Shop[]` (the caller's shops) |
-| PATCH | /v1/merchant/{mid}/shop | `{is_open?, cod_cap_unknown?}` | `Shop` |
+| PATCH | /v1/merchant/{mid}/shop | `{is_open?, cod_cap_unknown?, min_order_amount?}` | `Shop` |
 | GET | /v1/merchant/{mid}/orders | `?bucket=new\|preparing\|ready\|out\|done&limit=&before=` | `MerchantOrder[]` |
 | GET | /v1/merchant/{mid}/orders/{id} | — | `MerchantOrder` |
 | POST | /v1/merchant/{mid}/orders/{id}/accept | `{trust_customer?: boolean}` | `MerchantOrder` |
@@ -65,9 +66,13 @@ Caller must be a member of `{mid}` (else 403 `forbidden`). `delivery_code` is NE
 | POST | /v1/merchant/{mid}/orders/{id}/override-delivery | `{reason: string}` | `MerchantOrder` (marks delivered without code; logged) |
 | GET | /v1/merchant/{mid}/riders | — | `RiderRef[]` |
 | GET | /v1/merchant/{mid}/products | `?include_inactive=true` | `Product[]` |
+| GET | /v1/merchant/{mid}/products/page | `?limit=20&cursor=&q=&category=` (limit ≤ 100; inactive included) | `{items: Product[], next_cursor: string \| null}` · 422 bad cursor |
+| GET | /v1/merchant/{mid}/products/summary | — | `{total, active, in_stock, low, out, categories: {category, count}[]}` (low = active with 1–5 left) |
+| GET | /v1/merchant/{mid}/products/{pid} | — | `Product` · 404 for another shop's id |
 | POST | /v1/merchant/{mid}/products | `{category, name, description?, price, unit, stock_qty, image_url?}` | `Product` |
 | PATCH | /v1/merchant/{mid}/products/{pid} | any of `{category,name,description,price,unit,image_url,is_active}` | `Product` |
 | POST | /v1/merchant/{mid}/products/{pid}/stock | `{delta: number}` (integer, may be negative; result ≥ 0) | `Product` |
+| POST | /v1/merchant/{mid}/uploads/product-image | multipart form, field `file` (JPEG/PNG/WebP, ≤ 5 MB) | 201 `{url}` · 413 `image_too_large` · 422 `unsupported_image` |
 | GET | /v1/merchant/{mid}/customers | `?trust=unknown\|trusted\|blocked` | `MerchantCustomer[]` |
 | POST | /v1/merchant/{mid}/customers/{user_id}/trust | `{trust_level: 'unknown' \| 'trusted' \| 'blocked'}` | `MerchantCustomer` |
 | GET | /v1/merchant/{mid}/events | SSE stream | see Realtime |
@@ -77,7 +82,8 @@ Buckets: `new` = status `placed`; `preparing` = `accepted`/`packing`; `ready` = 
 Invalid transitions → 409 `invalid_transition`.
 
 ```ts
-type Shop = { merchant_id: string; name: string; is_open: boolean; cod_cap_unknown: number; role: 'owner' | 'staff' };
+type Shop = { merchant_id: string; name: string; is_open: boolean; cod_cap_unknown: number;
+             min_order_amount: number /* 0 = no minimum */; role: 'owner' | 'staff' };
 type RiderRef = { rider_id: string; name: string; phone: string; is_online: boolean };
 type MerchantCustomer = { user_id: string; name: string; phone: string;
                           trust_level: 'unknown' | 'trusted' | 'blocked'; strikes: number };
@@ -136,6 +142,15 @@ The rider never receives `delivery_code`; they type what the customer shows them
 - A `declined` delivery counts as "no active delivery": the order is back in the `ready` bucket.
 - `RiderDelivery` has no `cod_collected` field: a `delivered` delivery with `cod_amount > 0` always had cash confirmed.
 
+## Additions (2026-12-09)
+- `GET /v1/orders/{id}` also returns `cancel_reason: string | null`. Formats: `"merchant: <the shop's text>"`, `"customer"`,
+  `"accept_timeout"`, `"delivery_failed: refused|not_found|other"`.
+- Product photos: upload with `POST .../uploads/product-image`, then send the returned `url` as the product's `image_url`.
+  Photos are served at `GET /uploads/{name}` (public, cacheable forever). A pasted external http(s) URL still works.
+- `category` is free text on the server; the apps offer only the fixed list
+  `vegetables, dairy, fruits, staples, spices, snacks, personal-care, household`.
+- Customer orders already accept `lat`/`lng` (the map pin); riders and merchants receive them on the order.
+
 ## Realtime (SSE) [steps 4–5]
 `GET .../events` with the Bearer header, `Accept: text/event-stream`. The server sends a comment line `: ping`
 every 25 s. Each event is small; the app refetches the affected resource rather than trusting the payload.
@@ -146,5 +161,11 @@ event: order_updated       data: {"order_id":"…"}
 event: delivery_updated    data: {"order_id":"…","delivery_id":"…"}      (merchant stream)
 event: delivery_assigned   data: {"delivery_id":"…"}                     (rider stream)
 event: delivery_updated    data: {"delivery_id":"…"}                     (rider stream)
+event: catalog_updated     data: {}                                      (merchant stream, customer stream)
+event: order_updated       data: {"order_id":"…"}                        (customer stream: any change to an own order or its delivery)
 ```
+`catalog_updated` fires when the shop opens/closes or changes its limits, a product is added/edited/hidden, or stock moves
+(including orders being placed or cancelled). The customer stream `GET /v1/events` needs no token for catalog events; with
+a Bearer token it adds the caller's own `order_updated` events, and an invalid token is a 401.
+
 On reconnect the app refetches its lists (no event replay in v1).

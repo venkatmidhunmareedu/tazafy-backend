@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/venkatmidhunmareedu/tazafy-backend/internal/realtime"
 )
@@ -219,12 +220,16 @@ func (s *Service) placeTx(ctx context.Context, tx pgx.Tx, in PlaceInput) (*Place
 		from unnest($1::uuid[], $2::int[]) as x(id, qty) where p.id = x.id`, idStrs, qtys); err != nil {
 		return nil, err
 	}
-	var total string
-	var overCap bool
-	if err := tx.QueryRow(ctx, `select sum(p.price * x.qty)::text, sum(p.price * x.qty) > m.cod_cap_unknown
+	var total, minOrder string
+	var overCap, belowMin bool
+	if err := tx.QueryRow(ctx, `select sum(p.price * x.qty)::text, sum(p.price * x.qty) > m.cod_cap_unknown,
+			sum(p.price * x.qty) < m.min_order_amount, m.min_order_amount::text
 		from products p join unnest($1::uuid[], $2::int[]) as x(id, qty) on x.id = p.id, merchants m
-		where m.id = $3 group by m.cod_cap_unknown`, idStrs, qtys, merchantID).Scan(&total, &overCap); err != nil {
+		where m.id = $3 group by m.cod_cap_unknown, m.min_order_amount`, idStrs, qtys, merchantID).Scan(&total, &overCap, &belowMin, &minOrder); err != nil {
 		return nil, err
+	}
+	if belowMin {
+		return nil, fail(http.StatusUnprocessableEntity, "below_min_order", "The minimum order at this shop is ₹"+minOrder+".")
 	}
 
 	// 7. Cash cap.
@@ -259,7 +264,10 @@ func (s *Service) placeTx(ctx context.Context, tx pgx.Tx, in PlaceInput) (*Place
 	}
 
 	// 10. Tell listeners.
-	if err := s.notify(ctx, tx, realtime.Event{Event: "order_placed", MerchantID: merchantID, OrderID: oid, OrderNumber: number}); err != nil {
+	if err := s.notify(ctx, tx, realtime.Event{Event: "order_placed", MerchantID: merchantID, OrderID: oid, OrderNumber: number, CustomerID: in.UserID}); err != nil {
+		return nil, err
+	}
+	if err := s.catalogChanged(ctx, tx, merchantID); err != nil { // stock went down
 		return nil, err
 	}
 	return loadResult(ctx, tx, oid, false)
@@ -281,11 +289,21 @@ func replayOf(ctx context.Context, tx pgx.Tx, in PlaceInput) (*PlaceResult, erro
 	return loadResult(ctx, tx, oid, true)
 }
 
-// notify publishes e on the events channel inside tx, so listeners only hear about committed changes.
-func (s *Service) notify(ctx context.Context, tx pgx.Tx, e realtime.Event) error {
+// execer is a transaction or the pool.
+type execer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// notify publishes e on the events channel. Inside a transaction listeners only hear about committed changes.
+func (s *Service) notify(ctx context.Context, q execer, e realtime.Event) error {
 	payload, _ := json.Marshal(e)
-	_, err := tx.Exec(ctx, `select pg_notify($1, $2)`, s.channel(), string(payload))
+	_, err := q.Exec(ctx, `select pg_notify($1, $2)`, s.channel(), string(payload))
 	return err
+}
+
+// catalogChanged tells customer and merchant apps that the shop, its products or its stock changed.
+func (s *Service) catalogChanged(ctx context.Context, q execer, merchant string) error {
+	return s.notify(ctx, q, realtime.Event{Event: "catalog_updated", MerchantID: merchant})
 }
 
 func loadResult(ctx context.Context, tx pgx.Tx, oid string, replay bool) (*PlaceResult, error) {
@@ -359,7 +377,7 @@ func (s *Service) cancelLocked(ctx context.Context, tx pgx.Tx, o *orderLock, rea
 				returning (select user_id from riders where id = rider_id)`, o.d.id).Scan(&user); err != nil {
 				return err
 			}
-			if err := s.notify(ctx, tx, realtime.Event{Event: "delivery_updated", MerchantID: o.merchant, OrderID: o.id, OrderNumber: o.number, DeliveryID: o.d.id, RiderUserID: user}); err != nil {
+			if err := s.notify(ctx, tx, realtime.Event{Event: "delivery_updated", MerchantID: o.merchant, OrderID: o.id, OrderNumber: o.number, DeliveryID: o.d.id, RiderUserID: user, CustomerID: o.customer}); err != nil {
 				return err
 			}
 		}
@@ -377,7 +395,10 @@ func (s *Service) cancelLocked(ctx context.Context, tx pgx.Tx, o *orderLock, rea
 		return err
 	}
 	o.status = "cancelled"
-	return s.notify(ctx, tx, realtime.Event{Event: "order_updated", MerchantID: o.merchant, OrderID: o.id, OrderNumber: o.number})
+	if err := s.catalogChanged(ctx, tx, o.merchant); err != nil { // stock came back
+		return err
+	}
+	return s.notify(ctx, tx, realtime.Event{Event: "order_updated", MerchantID: o.merchant, OrderID: o.id, OrderNumber: o.number, CustomerID: o.customer})
 }
 
 // cancelPlaced cancels a 'placed' order inside tx. A non-empty owner restricts it to that customer (others get order_not_found).
@@ -469,6 +490,7 @@ type OrderDetail struct {
 	Lat           *float64    `json:"lat"`
 	Lng           *float64    `json:"lng"`
 	DeliveryCode  *string     `json:"delivery_code,omitempty"`
+	CancelReason  *string     `json:"cancel_reason"` // see docs/API.md for the formats
 	Items         []OrderLine `json:"items"`
 }
 
@@ -500,9 +522,9 @@ func (s *Service) ListOrders(ctx context.Context, userID string) ([]OrderSummary
 func (s *Service) GetOrder(ctx context.Context, userID, orderID string) (*OrderDetail, error) {
 	var o OrderDetail
 	var code *string
-	err := s.Pool.QueryRow(ctx, `select `+summaryCols+`, o.customer_name, o.customer_phone, o.address, o.delivery_lat, o.delivery_lng, o.delivery_code
+	err := s.Pool.QueryRow(ctx, `select `+summaryCols+`, o.customer_name, o.customer_phone, o.address, o.delivery_lat, o.delivery_lng, o.delivery_code, o.cancel_reason
 		from orders o left join deliveries d on d.order_id = o.id where o.id = $1 and o.customer_id = $2`, orderID, userID).
-		Scan(append(o.dest(), &o.CustomerName, &o.CustomerPhone, &o.Address, &o.Lat, &o.Lng, &code)...)
+		Scan(append(o.dest(), &o.CustomerName, &o.CustomerPhone, &o.Address, &o.Lat, &o.Lng, &code, &o.CancelReason)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
 	}

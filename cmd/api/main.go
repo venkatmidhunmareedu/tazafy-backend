@@ -23,6 +23,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	if cfg.UploadDir == "" {
+		log.Print("warning: UPLOAD_DIR is empty, product photo upload is disabled")
+	}
 	if len(cfg.GoogleClientIDs) == 0 {
 		log.Print("warning: GOOGLE_CLIENT_IDS is empty, Google sign-in will reject every token")
 	}
@@ -59,7 +62,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           httpapi.New(svc, httpapi.Options{TrustProxy: cfg.TrustProxy, Ping: pool.Ping, Hub: hub}),
+		Handler:           httpapi.New(svc, httpapi.Options{TrustProxy: cfg.TrustProxy, Ping: pool.Ping, Hub: hub, UploadDir: cfg.UploadDir, PublicURL: cfg.PublicURL}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,

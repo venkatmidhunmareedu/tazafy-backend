@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -30,18 +31,23 @@ type Options struct {
 	Ping       func(context.Context) error // /healthz
 	Hub        *realtime.Hub               // nil disables the event streams (503)
 	SSEPing    time.Duration               // SSE keep-alive interval, default 25s
+	UploadDir  string                      // product photos; empty disables uploads (503)
+	PublicURL  string                      // base URL put in upload links; empty: derived from the request
 }
 
 type API struct {
-	svc        *service.Service
-	trustProxy bool
-	authIP     *ratelimit.Keyed
-	appErrIP   *ratelimit.Keyed
-	logins     *ratelimit.Failures
-	orders     *ratelimit.Keyed
-	locations  *ratelimit.Keyed
-	hub        *realtime.Hub
-	ssePing    time.Duration
+	svc         *service.Service
+	trustProxy  bool
+	authIP      *ratelimit.Keyed
+	appErrIP    *ratelimit.Keyed
+	logins      *ratelimit.Failures
+	orders      *ratelimit.Keyed
+	locations   *ratelimit.Keyed
+	hub         *realtime.Hub
+	ssePing     time.Duration
+	uploadDir   string
+	publicURL   string
+	anonStreams atomic.Int64
 }
 
 type ctxKey struct{}
@@ -57,6 +63,8 @@ func New(svc *service.Service, o Options) http.Handler {
 		locations:  ratelimit.NewKeyed(5*time.Second, 1),  // 1 per 5 s per rider
 		hub:        o.Hub,
 		ssePing:    cmp.Or(o.SSEPing, 25*time.Second),
+		uploadDir:  o.UploadDir,
+		publicURL:  strings.TrimRight(o.PublicURL, "/"),
 	}
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)
@@ -69,8 +77,10 @@ func New(svc *service.Service, o Options) http.Handler {
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
+	r.Get("/uploads/{name}", a.serveUpload)
 	r.Route("/v1", func(r chi.Router) {
 		r.Get("/catalog", a.catalog)
+		r.Get("/events", a.customerEvents)
 		r.With(a.ipLimit(a.appErrIP)).Post("/app-errors", a.appError)
 		r.Group(func(r chi.Router) {
 			r.Use(a.ipLimit(a.authIP))
@@ -103,9 +113,13 @@ func New(svc *service.Service, o Options) http.Handler {
 					r.Post("/orders/{id}/override-delivery", orderRoute(a.svc.OverrideDelivery, false))
 					r.Get("/riders", a.merchantRiders)
 					r.Get("/products", a.merchantProducts)
+					r.Get("/products/page", a.merchantProductsPage)
+					r.Get("/products/summary", a.merchantProductsSummary)
+					r.Get("/products/{pid}", a.merchantProduct)
 					r.Post("/products", a.createProduct)
 					r.Patch("/products/{pid}", a.patchProduct)
 					r.Post("/products/{pid}/stock", a.productStock)
+					r.Post("/uploads/product-image", a.uploadProductImage)
 					r.Get("/customers", a.merchantCustomers)
 					r.Post("/customers/{user_id}/trust", a.setTrust)
 					r.Get("/events", a.merchantEvents)

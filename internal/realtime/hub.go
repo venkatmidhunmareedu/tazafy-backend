@@ -11,7 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Event is the NOTIFY payload. Event is one of order_placed, order_updated, delivery_assigned, delivery_updated.
+// Event is the NOTIFY payload. Event is one of order_placed, order_updated, delivery_assigned, delivery_updated,
+// catalog_updated (shop settings, products or stock of MerchantID changed).
 type Event struct {
 	Event       string `json:"event"`
 	MerchantID  string `json:"merchant_id"`
@@ -19,6 +20,7 @@ type Event struct {
 	OrderNumber int    `json:"order_number,omitempty"`
 	DeliveryID  string `json:"delivery_id,omitempty"`
 	RiderUserID string `json:"rider_user_id,omitempty"`
+	CustomerID  string `json:"customer_id,omitempty"`
 }
 
 // Sub receives matching events on C. C is closed when the subscriber is dropped (too slow, hub reconnecting, hub stopped).

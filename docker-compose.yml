@@ -37,6 +37,10 @@ services:
       ORDER_ACCEPT_TIMEOUT: ${ORDER_ACCEPT_TIMEOUT:-60m}
       STRIKE_LIMIT: ${STRIKE_LIMIT:-3}
       CODE_MAX_ATTEMPTS: ${CODE_MAX_ATTEMPTS:-5}
+      UPLOAD_DIR: /data/uploads
+      PUBLIC_URL: ${PUBLIC_URL:-}
+    volumes:
+      - uploads:/data/uploads
     expose:
       - "8080"
     depends_on:
@@ -53,3 +57,4 @@ services:
 
 volumes:
   pgdata:
+  uploads:

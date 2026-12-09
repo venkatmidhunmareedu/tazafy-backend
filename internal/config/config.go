@@ -23,6 +23,8 @@ type Config struct {
 	StrikeLimit        int    // refused/not-found strikes before a customer is blocked at a shop
 	CodeMaxAttempts    int    // wrong delivery codes before the rider is locked out
 	EventsChannel      string // Postgres LISTEN/NOTIFY channel for realtime events
+	UploadDir          string // where product photos are stored; empty disables uploads
+	PublicURL          string // base URL used in upload links, e.g. https://api.example.com; empty: taken from the request
 }
 
 // LoadDB reads only what the CLIs (migrate, admin) need.
@@ -76,6 +78,7 @@ func Load() (Config, error) {
 	if c.EventsChannel = os.Getenv("EVENTS_CHANNEL"); c.EventsChannel == "" {
 		c.EventsChannel = "tazafy_orders"
 	}
+	c.UploadDir, c.PublicURL = os.Getenv("UPLOAD_DIR"), os.Getenv("PUBLIC_URL")
 	if !channelRe.MatchString(c.EventsChannel) {
 		return Config{}, errors.New("EVENTS_CHANNEL must match [a-z_][a-z0-9_]{0,62}")
 	}

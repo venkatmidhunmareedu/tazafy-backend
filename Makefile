@@ -25,7 +25,7 @@ test:
 	TEST_DATABASE_URL="$(DB_URL)" go test ./...
 
 run:
-	DATABASE_URL="$(DB_URL)" go run ./cmd/api
+	DATABASE_URL="$(DB_URL)" UPLOAD_DIR=./uploads go run ./cmd/api
 
 # usage: make admin ARGS="list-merchants"
 admin:

@@ -35,14 +35,15 @@ func reasonOf(s string) (string, error) {
 }
 
 type Shop struct {
-	MerchantID    string      `json:"merchant_id"`
-	Name          string      `json:"name"`
-	IsOpen        bool        `json:"is_open"`
-	CODCapUnknown json.Number `json:"cod_cap_unknown"`
-	Role          string      `json:"role"`
+	MerchantID     string      `json:"merchant_id"`
+	Name           string      `json:"name"`
+	IsOpen         bool        `json:"is_open"`
+	CODCapUnknown  json.Number `json:"cod_cap_unknown"`
+	MinOrderAmount json.Number `json:"min_order_amount"`
+	Role           string      `json:"role"`
 }
 
-const shopSQL = `select m.id, m.name, m.is_open, m.cod_cap_unknown::text, mm.role
+const shopSQL = `select m.id, m.name, m.is_open, m.cod_cap_unknown::text, m.min_order_amount::text, mm.role
 	from merchant_members mm join merchants m on m.id = mm.merchant_id where mm.user_id = $1`
 
 func (s *Service) Shops(ctx context.Context, user string) ([]Shop, error) {
@@ -54,7 +55,7 @@ func (s *Service) Shops(ctx context.Context, user string) ([]Shop, error) {
 	out := []Shop{}
 	for rows.Next() {
 		var sh Shop
-		if err := rows.Scan(&sh.MerchantID, &sh.Name, &sh.IsOpen, &sh.CODCapUnknown, &sh.Role); err != nil {
+		if err := rows.Scan(&sh.MerchantID, &sh.Name, &sh.IsOpen, &sh.CODCapUnknown, &sh.MinOrderAmount, &sh.Role); err != nil {
 			return nil, err
 		}
 		out = append(out, sh)
@@ -75,28 +76,42 @@ func (s *Service) RequireMember(ctx context.Context, user, merchant string) erro
 }
 
 type ShopPatch struct {
-	IsOpen        *bool        `json:"is_open"`
-	CODCapUnknown *json.Number `json:"cod_cap_unknown"`
+	IsOpen         *bool        `json:"is_open"`
+	CODCapUnknown  *json.Number `json:"cod_cap_unknown"`
+	MinOrderAmount *json.Number `json:"min_order_amount"`
+}
+
+// money validates an optional amount and returns it as text (nil when absent).
+func money(field string, n *json.Number) (*string, error) {
+	if n == nil {
+		return nil, nil
+	}
+	if !moneyRe.MatchString(n.String()) {
+		return nil, invalid(field + " must be a non-negative amount with at most 2 decimals.")
+	}
+	v := n.String()
+	return &v, nil
 }
 
 func (s *Service) PatchShop(ctx context.Context, user, merchant string, in ShopPatch) (*Shop, error) {
-	if in.IsOpen == nil && in.CODCapUnknown == nil {
+	if in.IsOpen == nil && in.CODCapUnknown == nil && in.MinOrderAmount == nil {
 		return nil, invalid("Nothing to update.")
 	}
-	var cap *string
-	if in.CODCapUnknown != nil {
-		if !moneyRe.MatchString(in.CODCapUnknown.String()) {
-			return nil, invalid("cod_cap_unknown must be a non-negative amount with at most 2 decimals.")
-		}
-		c := in.CODCapUnknown.String()
-		cap = &c
-	}
-	if _, err := s.Pool.Exec(ctx, `update merchants set is_open = coalesce($2, is_open), cod_cap_unknown = coalesce($3::text::numeric, cod_cap_unknown) where id = $1`,
-		merchant, in.IsOpen, cap); err != nil {
+	cap, err := money("cod_cap_unknown", in.CODCapUnknown)
+	if err != nil {
 		return nil, err
 	}
+	minOrder, err := money("min_order_amount", in.MinOrderAmount)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.Pool.Exec(ctx, `update merchants set is_open = coalesce($2, is_open), cod_cap_unknown = coalesce($3::text::numeric, cod_cap_unknown),
+		min_order_amount = coalesce($4::text::numeric, min_order_amount) where id = $1`, merchant, in.IsOpen, cap, minOrder); err != nil {
+		return nil, err
+	}
+	s.catalogChangedNow(ctx, merchant)
 	var sh Shop
-	err := s.Pool.QueryRow(ctx, shopSQL+` and m.id = $2`, user, merchant).Scan(&sh.MerchantID, &sh.Name, &sh.IsOpen, &sh.CODCapUnknown, &sh.Role)
+	err = s.Pool.QueryRow(ctx, shopSQL+` and m.id = $2`, user, merchant).Scan(&sh.MerchantID, &sh.Name, &sh.IsOpen, &sh.CODCapUnknown, &sh.MinOrderAmount, &sh.Role)
 	return &sh, err
 }
 
@@ -289,7 +304,7 @@ func (s *Service) merchantAction(ctx context.Context, merchant, orderID string, 
 }
 
 func (s *Service) orderEvent(ctx context.Context, tx pgx.Tx, o *orderLock) error {
-	return s.notify(ctx, tx, realtime.Event{Event: "order_updated", MerchantID: o.merchant, OrderID: o.id, OrderNumber: o.number})
+	return s.notify(ctx, tx, realtime.Event{Event: "order_updated", MerchantID: o.merchant, OrderID: o.id, OrderNumber: o.number, CustomerID: o.customer})
 }
 
 type AcceptInput struct {
@@ -393,7 +408,7 @@ func (s *Service) AssignOrder(ctx context.Context, _, merchant, orderID string, 
 			evs = append(evs, realtime.Event{Event: "delivery_updated", RiderUserID: oldUser}) // the rider who lost it
 		}
 		for _, e := range evs {
-			e.MerchantID, e.OrderID, e.OrderNumber, e.DeliveryID = o.merchant, o.id, o.number, did
+			e.MerchantID, e.OrderID, e.OrderNumber, e.DeliveryID, e.CustomerID = o.merchant, o.id, o.number, did, o.customer
 			if err := s.notify(ctx, tx, e); err != nil {
 				return err
 			}
@@ -419,6 +434,6 @@ func (s *Service) OverrideDelivery(ctx context.Context, actor, merchant, orderID
 		if err := tx.QueryRow(ctx, `select user_id from riders where id = $1`, *o.d.riderID).Scan(&user); err != nil {
 			return err
 		}
-		return s.notify(ctx, tx, realtime.Event{Event: "delivery_updated", MerchantID: o.merchant, OrderID: o.id, OrderNumber: o.number, DeliveryID: o.d.id, RiderUserID: user})
+		return s.notify(ctx, tx, realtime.Event{Event: "delivery_updated", MerchantID: o.merchant, OrderID: o.id, OrderNumber: o.number, DeliveryID: o.d.id, RiderUserID: user, CustomerID: o.customer})
 	})
 }

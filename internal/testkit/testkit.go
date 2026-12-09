@@ -54,7 +54,7 @@ func New(t *testing.T) *Env {
 		Verifier: FakeVerifier{}, RefreshTokenTTL: time.Hour, EventsChannel: channel}
 	hub := realtime.NewHub(os.Getenv("TEST_DATABASE_URL"), channel)
 	return &Env{T: t, Pool: pool, Svc: svc, Hub: hub,
-		Handler: httpapi.New(svc, httpapi.Options{Ping: pool.Ping, Hub: hub, SSEPing: 150 * time.Millisecond})}
+		Handler: httpapi.New(svc, httpapi.Options{Ping: pool.Ping, Hub: hub, SSEPing: 150 * time.Millisecond, UploadDir: t.TempDir()})}
 }
 
 // StartHub runs the realtime hub until the test ends and waits until it is listening.

@@ -167,7 +167,7 @@ func (s *Service) riderAction(ctx context.Context, r *RiderState, id string, fn 
 }
 
 func (s *Service) deliveryEvent(ctx context.Context, tx pgx.Tx, r *RiderState, o *orderLock) error {
-	return s.notify(ctx, tx, realtime.Event{Event: "delivery_updated", MerchantID: o.merchant, OrderID: o.id, OrderNumber: o.number, DeliveryID: o.d.id, RiderUserID: r.UserID})
+	return s.notify(ctx, tx, realtime.Event{Event: "delivery_updated", MerchantID: o.merchant, OrderID: o.id, OrderNumber: o.number, DeliveryID: o.d.id, RiderUserID: r.UserID, CustomerID: o.customer})
 }
 
 // riderStep moves the delivery from one status to the next (set is extra SQL, e.g. ", picked_up_at = now()").

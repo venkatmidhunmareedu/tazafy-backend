@@ -132,6 +132,30 @@ func (a *API) merchantProducts(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, l, err)
 }
 
+func (a *API) merchantProductsPage(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit")) // absent or junk: the default page size
+	p, err := a.svc.ProductsPage(r.Context(), mid(r), service.PageQuery{
+		Limit: limit, Cursor: q.Get("cursor"), Search: q.Get("q"), Category: q.Get("category"),
+	})
+	respond(w, http.StatusOK, p, err)
+}
+
+func (a *API) merchantProductsSummary(w http.ResponseWriter, r *http.Request) {
+	s, err := a.svc.ProductsSummary(r.Context(), mid(r))
+	respond(w, http.StatusOK, s, err)
+}
+
+func (a *API) merchantProduct(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseUUID(chi.URLParam(r, "pid"))
+	if !ok {
+		writeErr(w, &service.Error{Status: http.StatusNotFound, Code: "not_found", Message: "Not found."})
+		return
+	}
+	p, err := a.svc.MerchantProduct(r.Context(), mid(r), id)
+	respond(w, http.StatusOK, p, err)
+}
+
 func (a *API) createProduct(w http.ResponseWriter, r *http.Request) {
 	var in service.ProductInput
 	if err := decode(w, r, &in); err != nil {

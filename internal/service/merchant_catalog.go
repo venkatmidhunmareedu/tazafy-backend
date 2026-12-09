@@ -107,8 +107,18 @@ func (s *Service) CreateProduct(ctx context.Context, merchant string, in Product
 	if in.StockQty == nil || *in.StockQty < 0 || *in.StockQty > maxStock {
 		return nil, invalid(fmt.Sprintf("stock_qty must be an integer from 0 to %d.", maxStock))
 	}
-	return scanProduct(s.Pool.QueryRow(ctx, `insert into products (merchant_id, category, name, description, price, unit, stock_qty, image_url)
-		values ($1, $2, $3, $4, $5::text::numeric, $6, $7, $8) returning `+productCols, merchant, cat, name, desc, pr, unit, *in.StockQty, img))
+	return s.changed(ctx, merchant)(scanProduct(s.Pool.QueryRow(ctx, `insert into products (merchant_id, category, name, description, price, unit, stock_qty, image_url)
+		values ($1, $2, $3, $4, $5::text::numeric, $6, $7, $8) returning `+productCols, merchant, cat, name, desc, pr, unit, *in.StockQty, img)))
+}
+
+// changed passes a product write's result through, announcing the catalog change when it succeeded.
+func (s *Service) changed(ctx context.Context, merchant string) func(*Product, error) (*Product, error) {
+	return func(p *Product, err error) (*Product, error) {
+		if err == nil {
+			s.catalogChangedNow(ctx, merchant)
+		}
+		return p, err
+	}
 }
 
 // PatchProduct applies the present keys: null clears description/image_url and is rejected elsewhere; absent keys are untouched.
@@ -170,7 +180,7 @@ func (s *Service) PatchProduct(ctx context.Context, merchant, pid string, in map
 	if len(sets) == 0 {
 		return nil, invalid("Nothing to update.")
 	}
-	return scanProduct(s.Pool.QueryRow(ctx, `update products set `+strings.Join(sets, ", ")+` where id = $1 and merchant_id = $2 returning `+productCols, args...))
+	return s.changed(ctx, merchant)(scanProduct(s.Pool.QueryRow(ctx, `update products set `+strings.Join(sets, ", ")+` where id = $1 and merchant_id = $2 returning `+productCols, args...)))
 }
 
 type StockInput struct {
@@ -193,7 +203,7 @@ func (s *Service) AdjustStock(ctx context.Context, merchant, pid string, in Stoc
 			return nil, invalid(fmt.Sprintf("Stock would leave the range 0 to %d.", maxStock))
 		}
 	}
-	return p, err
+	return s.changed(ctx, merchant)(p, err)
 }
 
 const customerSQL = `select mc.user_id, u.name, u.phone, mc.trust_level, mc.strikes from merchant_customers mc join users u on u.id = mc.user_id `
