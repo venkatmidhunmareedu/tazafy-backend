@@ -29,7 +29,8 @@ type Catalog struct {
 		IsOpen         bool        `json:"is_open"`
 		MinOrderAmount json.Number `json:"min_order_amount"`
 	} `json:"merchant"`
-	Products []Product `json:"products"`
+	Products   []Product  `json:"products"`
+	Categories []Category `json:"categories"`
 }
 
 var errMerchantNotFound = fail(http.StatusNotFound, "merchant_not_found", "Shop not found.")
@@ -60,7 +61,11 @@ func (s *Service) Catalog(ctx context.Context, merchantID string) (*Catalog, err
 		}
 		c.Products = append(c.Products, p)
 	}
-	return &c, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	c.Categories, err = s.Categories(ctx)
+	return &c, err
 }
 
 // MerchantID resolves merchantID (empty: the earliest merchant) to an existing shop id.

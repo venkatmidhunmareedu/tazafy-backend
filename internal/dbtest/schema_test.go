@@ -68,8 +68,8 @@ func TestMigrationsUpDownUp(t *testing.T) {
 	tables := func() int {
 		return count(t, d, `select count(*) from information_schema.tables where table_schema = $1 and table_name <> 'goose_db_version'`, d.Schema)
 	}
-	if n := tables(); n != 17 {
-		t.Fatalf("expected 17 tables after up, got %d", n)
+	if n := tables(); n != 18 {
+		t.Fatalf("expected 18 tables after up, got %d", n)
 	}
 	if err := goose.DownTo(d.DB, ".", 0); err != nil {
 		t.Fatalf("down: %v", err)
@@ -80,8 +80,8 @@ func TestMigrationsUpDownUp(t *testing.T) {
 	if err := goose.Up(d.DB, "."); err != nil {
 		t.Fatalf("second up: %v", err)
 	}
-	if n := tables(); n != 17 {
-		t.Fatalf("expected 17 tables after re-up, got %d", n)
+	if n := tables(); n != 18 {
+		t.Fatalf("expected 18 tables after re-up, got %d", n)
 	}
 }
 

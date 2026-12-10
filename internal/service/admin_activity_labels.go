@@ -41,7 +41,7 @@ var fieldLabels = map[string]string{
 	"customer_id": "Customer", "user_id": "Person", "order_id": "Order", "cancel_reason": "Cancel reason", "failure_reason": "Failure reason",
 	"override_reason": "Override reason", "cod_amount": "Cash to collect", "cod_cap_unknown": "Cash limit (new customers)",
 	"min_order_amount": "Minimum order", "disabled_at": "Access removed at", "trust_level": "Trust", "strikes": "Strikes",
-	"trusted_at": "Trusted at", "role": "Role", "address": "Address", "quantity": "Quantity", "assigned_at": "Assigned at",
+	"trusted_at": "Trusted at", "role": "Role", "address": "Address", "category": "Category", "categories": "Category", "quantity": "Quantity", "assigned_at": "Assigned at",
 	"accepted_at": "Accepted at", "declined_at": "Declined at", "picked_up_at": "Picked up at", "arrived_at": "Arrived at",
 	"delivered_at": "Delivered at", "failed_at": "Failed at", "cancelled_at": "Cancelled at", "packing_at": "Packing at", "ready_at": "Ready at",
 	"cod_collected_at": "Cash collected at", "created_at": "Created at", "customer_name": "Customer name", "customer_phone": "Customer phone",
@@ -99,6 +99,7 @@ var labelQueries = map[string]string{
 	"user":     `select id::text, name from users where id = any($1::uuid[])`,
 	"merchant": `select id::text, name from merchants where id = any($1::uuid[])`,
 	"product":  `select id::text, name from products where id = any($1::uuid[])`,
+	"category": `select id::text, name from categories where id = any($1::uuid[])`,
 	"rider":    `select r.id::text, u.name from riders r join users u on u.id = r.user_id where r.id = any($1::uuid[])`,
 	"identity": `select i.id::text, u.name from auth_identities i join users u on u.id = i.user_id where i.id = any($1::uuid[])`,
 }
@@ -137,8 +138,10 @@ func lookupKind(e *ActivityEntry) (kind, id string) {
 	}
 	id = *e.EntityID
 	switch *e.EntityType {
-	case "order", "delivery", "user", "merchant", "product", "rider":
+	case "order", "delivery", "user", "merchant", "product", "rider", "category":
 		return *e.EntityType, id
+	case "categories": // change rows are named after their table
+		return "category", id
 	case "platform_admin":
 		return "user", id
 	case "merchant_member", "merchant_customer":
@@ -180,7 +183,7 @@ func rowFallbackLabel(e *ActivityEntry) *string {
 				return &l
 			}
 		}
-	case "user", "merchant", "product":
+	case "user", "merchant", "product", "category", "categories":
 		if n, ok := rowString(e, "name"); ok {
 			return &n
 		}

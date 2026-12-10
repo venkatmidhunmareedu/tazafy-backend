@@ -118,7 +118,7 @@ func TestActivityTriggers_AuditedTables(t *testing.T) {
 		}
 		got = append(got, n)
 	}
-	want := "addresses auth_identities deliveries merchant_customers merchant_members merchants order_items orders platform_admins products riders users"
+	want := "addresses auth_identities categories deliveries merchant_customers merchant_members merchants order_items orders platform_admins products riders users"
 	if strings.Join(got, " ") != want {
 		t.Fatalf("audited tables = %v", got)
 	}

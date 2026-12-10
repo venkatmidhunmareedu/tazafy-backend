@@ -47,6 +47,13 @@ var auditFixtures = map[string]func(p auditParents, id string) auditOps{
 			fmt.Sprintf(`delete from auth_identities where id = '%s'`, id),
 			`{"subject": "old"}`, `{"subject": "new"}`}
 	},
+	"categories": func(p auditParents, id string) auditOps {
+		return auditOps{"categories", id, "",
+			fmt.Sprintf(`insert into categories (id, key, name) values ('%s', 'audit-test', 'Old')`, id),
+			fmt.Sprintf(`update categories set name = 'New' where id = '%s'`, id),
+			fmt.Sprintf(`delete from categories where id = '%s'`, id),
+			`{"name": "Old"}`, `{"name": "New"}`}
+	},
 	"merchants": func(p auditParents, id string) auditOps {
 		return auditOps{"merchant", id, id,
 			fmt.Sprintf(`insert into merchants (id, name) values ('%s', 'Old')`, id),

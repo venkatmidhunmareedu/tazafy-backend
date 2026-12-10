@@ -81,6 +81,7 @@ func New(svc *service.Service, o Options) http.Handler {
 	r.Route("/v1", func(r chi.Router) {
 		r.Use(tagApp)
 		r.Get("/catalog", a.catalog)
+		r.Get("/categories", a.categories)
 		r.Get("/events", a.customerEvents)
 		r.With(a.ipLimit(a.appErrIP)).Post("/app-errors", a.appError)
 		r.Group(func(r chi.Router) {
@@ -154,6 +155,7 @@ func New(svc *service.Service, o Options) http.Handler {
 				a.registerAdminAnalytics(r)
 				a.registerAdminActivity(r)
 				a.registerAdminLive(r)
+				a.registerAdminCategories(r)
 			})
 		})
 	})
