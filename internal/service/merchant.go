@@ -177,12 +177,14 @@ type MerchantOrder struct {
 	CancelReason *string           `json:"cancel_reason"`
 	Note         *string           `json:"note"`
 	Delivery     *MerchantDelivery `json:"delivery"`
+	DeliveryFee  json.Number       `json:"delivery_fee"`
+	DistanceKm   *float64          `json:"delivery_distance_km"`
 }
 
 const moSQL = `select o.id, o.order_number, o.status, o.created_at, o.total_amount::text, o.customer_id, o.customer_name, o.customer_phone,
 		o.address, o.delivery_lat, o.delivery_lng, o.cancel_reason, coalesce(mc.trust_level, 'unknown'), coalesce(mc.strikes, 0),
 		d.id, d.status, r.id, ru.name, ru.phone, r.is_online, d.failure_reason, d.cod_amount::text, coalesce(d.cod_collected_at is not null, false),
-		d.assigned_at, d.picked_up_at, d.delivered_at, o.note
+		d.assigned_at, d.picked_up_at, d.delivered_at, o.note, o.delivery_fee::text, o.delivery_distance_km
 	from orders o
 	left join merchant_customers mc on mc.merchant_id = o.merchant_id and mc.user_id = o.customer_id
 	left join deliveries d on d.order_id = o.id
@@ -207,7 +209,7 @@ func (s *Service) queryMerchantOrders(ctx context.Context, tail string, args ...
 		if err := rows.Scan(&o.OrderID, &o.OrderNumber, &o.Status, &o.CreatedAt, &o.Total, &o.Customer.UserID, &o.Customer.Name, &o.Customer.Phone,
 			&o.Address, &o.Lat, &o.Lng, &o.CancelReason, &o.Customer.TrustLevel, &o.Customer.Strikes,
 			&did, &dstatus, &rid, &rname, &rphone, &online, &d.FailureReason, &cod, &d.CODCollected,
-			&assigned, &d.PickedUpAt, &d.DeliveredAt, &o.Note); err != nil {
+			&assigned, &d.PickedUpAt, &d.DeliveredAt, &o.Note, &o.DeliveryFee, &o.DistanceKm); err != nil {
 			return nil, err
 		}
 		if did != nil {

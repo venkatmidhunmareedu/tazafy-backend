@@ -24,6 +24,7 @@ type Config struct {
 	CodeMaxAttempts    int    // wrong delivery codes before the rider is locked out
 	EventsChannel      string // Postgres LISTEN/NOTIFY channel for realtime events
 	UploadDir          string // where product photos are stored; empty disables uploads
+	OSRMURL            string // e.g. http://tazafy-osrm:5000; empty: straight-line distances
 	PublicURL          string // base URL used in upload links, e.g. https://api.example.com; empty: taken from the request
 
 	AdminAlerts      bool          // run the admin push-alert job
@@ -87,6 +88,7 @@ func Load() (Config, error) {
 	if c.EventsChannel = os.Getenv("EVENTS_CHANNEL"); c.EventsChannel == "" {
 		c.EventsChannel = "tazafy_orders"
 	}
+	c.OSRMURL = strings.TrimRight(os.Getenv("OSRM_URL"), "/")
 	c.UploadDir, c.PublicURL = os.Getenv("UPLOAD_DIR"), os.Getenv("PUBLIC_URL")
 	if !channelRe.MatchString(c.EventsChannel) {
 		return Config{}, errors.New("EVENTS_CHANNEL must match [a-z_][a-z0-9_]{0,62}")

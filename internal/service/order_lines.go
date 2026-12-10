@@ -46,7 +46,7 @@ func (s *Service) changeLines(ctx context.Context, merchant, orderID, action, su
 			return err
 		}
 		var total string
-		if err := tx.QueryRow(ctx, `update orders set total_amount = (select sum(quantity * unit_price) from order_items where order_id = $1)
+		if err := tx.QueryRow(ctx, `update orders set total_amount = delivery_fee + (select sum(quantity * unit_price) from order_items where order_id = $1)
 			where id = $1 returning total_amount::text`, o.id).Scan(&total); err != nil {
 			return err
 		}

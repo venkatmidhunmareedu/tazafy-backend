@@ -46,6 +46,7 @@ func main() {
 		StrikeLimit:     cfg.StrikeLimit,
 		CodeMaxAttempts: cfg.CodeMaxAttempts,
 		EventsChannel:   cfg.EventsChannel,
+		OSRMURL:         cfg.OSRMURL,
 		Stuck:           service.StuckThresholds{Placed: cfg.StuckPlaced, Ready: cfg.StuckReady, Arrived: cfg.StuckArrived},
 	}
 	hub := realtime.NewHub(cfg.DatabaseURL, cfg.EventsChannel)

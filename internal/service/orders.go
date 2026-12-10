@@ -33,7 +33,11 @@ type PlaceInput struct {
 	Address        string
 	Lat, Lng       *float64
 	Items          []PlaceItem
-	Note           string // extras the shop should price by phone
+	Note           string   // extras the shop should price by phone
+	ExpectedFee    *float64 // the delivery fee the customer was shown
+
+	quote    *DeliveryQuote // set by PlaceOrder
+	quoteErr error          // reported only if this is not a replay
 }
 
 type ResultItem struct {
@@ -49,6 +53,8 @@ type PlaceResult struct {
 	Items            []ResultItem `json:"items"`
 	Total            json.Number  `json:"total"`
 	ETAMinutes       int          `json:"eta_minutes"`
+	DeliveryFee      json.Number  `json:"delivery_fee"`
+	DistanceKm       *float64     `json:"delivery_distance_km"`
 	IdempotentReplay bool         `json:"idempotent_replay"`
 }
 
@@ -71,6 +77,8 @@ var (
 func (s *Service) PlaceOrder(ctx context.Context, in PlaceInput) (*PlaceResult, error) {
 	var res *PlaceResult
 	var err error
+	// Priced before the transaction: no HTTP call while rows are locked.
+	in.quote, in.quoteErr = s.DeliveryQuote(ctx, in.MerchantID, in.Lat, in.Lng)
 	for range 2 {
 		err = s.tx(ctx, func(tx pgx.Tx) (e error) { res, e = s.placeTx(ctx, tx, in); return })
 		// A concurrent retry with the same key won the insert race; the second pass sees it as a replay.
@@ -242,6 +250,14 @@ func (s *Service) placeTx(ctx context.Context, tx pgx.Tx, in PlaceInput) (*Place
 		return nil, fail(http.StatusUnprocessableEntity, "cod_cap_exceeded", "New customers can order up to ₹"+strings.TrimSuffix(codCap, ".00")+" on cash on delivery.")
 	}
 
+	// 7b. Delivery fee. The minimum order and the cash limit above are on items only.
+	if in.quoteErr != nil {
+		return nil, in.quoteErr
+	}
+	if in.quote.Enabled && (in.ExpectedFee == nil || *in.ExpectedFee != in.quote.Fee) {
+		return nil, errFeeChanged
+	}
+
 	// 8. Order number.
 	var number int
 	if err := tx.QueryRow(ctx, `update merchants set next_order_number = next_order_number + 1 where id = $1 returning next_order_number - 1`, merchantID).Scan(&number); err != nil {
@@ -259,9 +275,9 @@ func (s *Service) placeTx(ctx context.Context, tx pgx.Tx, in PlaceInput) (*Place
 		return nil, err
 	}
 	if err := tx.QueryRow(ctx, `insert into orders (merchant_id, order_number, customer_id, idempotency_key, customer_name, customer_phone,
-			address, status, delivery_code, total_amount, delivery_lat, delivery_lng, note)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text::numeric, $11, $12, nullif($13, '')) returning id`,
-		merchantID, number, in.UserID, key, name, phone, address, status, fmt.Sprintf("%04d", code.Int64()), total, in.Lat, in.Lng, note).Scan(&oid); err != nil {
+			address, status, delivery_code, total_amount, delivery_lat, delivery_lng, note, delivery_fee, delivery_distance_km)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text::numeric + $14::numeric, $11, $12, nullif($13, ''), $14, $15) returning id`,
+		merchantID, number, in.UserID, key, name, phone, address, status, fmt.Sprintf("%04d", code.Int64()), total, in.Lat, in.Lng, note, in.quote.Fee, in.quote.DistanceKm).Scan(&oid); err != nil {
 		return nil, err
 	}
 	if _, err := tx.Exec(ctx, `insert into order_items (order_id, product_id, quantity, unit_price)
@@ -314,7 +330,7 @@ func (s *Service) catalogChanged(ctx context.Context, q execer, merchant string)
 
 func loadResult(ctx context.Context, tx pgx.Tx, oid string, replay bool) (*PlaceResult, error) {
 	r := PlaceResult{OrderID: oid, ETAMinutes: 30, IdempotentReplay: replay, Items: []ResultItem{}}
-	if err := tx.QueryRow(ctx, `select order_number, status, total_amount::text from orders where id = $1`, oid).Scan(&r.OrderNumber, &r.Status, &r.Total); err != nil {
+	if err := tx.QueryRow(ctx, `select order_number, status, total_amount::text, delivery_fee::text, delivery_distance_km from orders where id = $1`, oid).Scan(&r.OrderNumber, &r.Status, &r.Total, &r.DeliveryFee, &r.DistanceKm); err != nil {
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `select coalesce(product_id, id), quantity, unit_price::text from order_items where order_id = $1 order by product_id nulls last, id`, oid)
@@ -511,6 +527,8 @@ type OrderDetail struct {
 	Lng           *float64    `json:"lng"`
 	DeliveryCode  *string     `json:"delivery_code,omitempty"`
 	Note          *string     `json:"note"`
+	DeliveryFee   json.Number `json:"delivery_fee"`
+	DistanceKm    *float64    `json:"delivery_distance_km"`
 	CancelReason  *string     `json:"cancel_reason"` // see docs/API.md for the formats
 	Items         []OrderLine `json:"items"`
 }
@@ -543,9 +561,9 @@ func (s *Service) ListOrders(ctx context.Context, userID string) ([]OrderSummary
 func (s *Service) GetOrder(ctx context.Context, userID, orderID string) (*OrderDetail, error) {
 	var o OrderDetail
 	var code *string
-	err := s.Pool.QueryRow(ctx, `select `+summaryCols+`, o.customer_name, o.customer_phone, o.address, o.delivery_lat, o.delivery_lng, o.delivery_code, o.cancel_reason, o.note
+	err := s.Pool.QueryRow(ctx, `select `+summaryCols+`, o.customer_name, o.customer_phone, o.address, o.delivery_lat, o.delivery_lng, o.delivery_code, o.cancel_reason, o.note, o.delivery_fee::text, o.delivery_distance_km
 		from orders o left join deliveries d on d.order_id = o.id where o.id = $1 and o.customer_id = $2`, orderID, userID).
-		Scan(append(o.dest(), &o.CustomerName, &o.CustomerPhone, &o.Address, &o.Lat, &o.Lng, &code, &o.CancelReason, &o.Note)...)
+		Scan(append(o.dest(), &o.CustomerName, &o.CustomerPhone, &o.Address, &o.Lat, &o.Lng, &code, &o.CancelReason, &o.Note, &o.DeliveryFee, &o.DistanceKm)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
 	}

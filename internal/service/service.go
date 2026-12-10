@@ -44,6 +44,7 @@ type Service struct {
 	CodeMaxAttempts int    // default 5
 	EventsChannel   string // default tazafy_orders
 	Stuck           StuckThresholds
+	OSRMURL         string // road distances for the delivery fee; empty: straight line x the shop's road factor
 }
 
 // StuckThresholds is the single source for "stuck order" cutoffs (admin orders list, analytics attention, alerts).

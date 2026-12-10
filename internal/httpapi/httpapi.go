@@ -40,6 +40,7 @@ type API struct {
 	trustProxy  bool
 	authIP      *ratelimit.Keyed
 	appErrIP    *ratelimit.Keyed
+	quoteIP     *ratelimit.Keyed
 	logins      *ratelimit.Failures
 	orders      *ratelimit.Keyed
 	locations   *ratelimit.Keyed
@@ -58,6 +59,7 @@ func New(svc *service.Service, o Options) http.Handler {
 		trustProxy: o.TrustProxy,
 		authIP:     ratelimit.NewKeyed(3*time.Second, 20), // ~20/min per IP
 		appErrIP:   ratelimit.NewKeyed(3*time.Second, 20),
+		quoteIP:    ratelimit.NewKeyed(time.Second, 30),
 		logins:     ratelimit.NewFailures(5, 15*time.Minute),
 		orders:     ratelimit.NewKeyed(6*time.Minute, 10), // 10/hour per user
 		locations:  ratelimit.NewKeyed(5*time.Second, 1),  // 1 per 5 s per rider
@@ -84,6 +86,7 @@ func New(svc *service.Service, o Options) http.Handler {
 		r.Get("/categories", a.categories)
 		r.Get("/events", a.customerEvents)
 		r.With(a.ipLimit(a.appErrIP)).Post("/app-errors", a.appError)
+		r.With(a.ipLimit(a.quoteIP)).Post("/delivery-quote", a.deliveryQuote) // open: the cart is
 		r.Group(func(r chi.Router) {
 			r.Use(a.ipLimit(a.authIP), roleIs("system")) // the user is unknown until the service finds them
 			r.Post("/auth/google", a.googleSignIn)
@@ -359,6 +362,27 @@ func (a *API) catalog(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, c, err)
 }
 
+func (a *API) deliveryQuote(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		MerchantID string   `json:"merchant_id"`
+		Lat        *float64 `json:"lat"`
+		Lng        *float64 `json:"lng"`
+	}
+	if err := decode(w, r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if in.MerchantID != "" {
+		var ok bool
+		if in.MerchantID, ok = parseUUID(in.MerchantID); !ok {
+			writeErr(w, bad("invalid_merchant_id", "merchant_id must be a UUID."))
+			return
+		}
+	}
+	q, err := a.svc.DeliveryQuote(r.Context(), in.MerchantID, in.Lat, in.Lng)
+	respond(w, http.StatusOK, q, err)
+}
+
 func (a *API) placeOrder(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		IdempotencyKey uuid.UUID `json:"idempotency_key"`
@@ -368,6 +392,7 @@ func (a *API) placeOrder(w http.ResponseWriter, r *http.Request) {
 		Lat            *float64  `json:"lat"`
 		Lng            *float64  `json:"lng"`
 		Note           string    `json:"note"`
+		ExpectedFee    *float64  `json:"expected_delivery_fee"`
 		Items          []struct {
 			ProductID uuid.UUID `json:"product_id"`
 			Quantity  int       `json:"quantity"`
@@ -394,7 +419,7 @@ func (a *API) placeOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pi := service.PlaceInput{UserID: uid, IdempotencyKey: in.IdempotencyKey, MerchantID: in.MerchantID,
-		CustomerName: in.CustomerName, Address: in.Address, Lat: in.Lat, Lng: in.Lng, Note: in.Note}
+		CustomerName: in.CustomerName, Address: in.Address, Lat: in.Lat, Lng: in.Lng, Note: in.Note, ExpectedFee: in.ExpectedFee}
 	for _, it := range in.Items {
 		pi.Items = append(pi.Items, service.PlaceItem{ProductID: it.ProductID, Quantity: it.Quantity})
 	}
