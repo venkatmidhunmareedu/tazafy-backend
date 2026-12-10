@@ -100,6 +100,7 @@ func New(svc *service.Service, o Options) http.Handler {
 			r.Post("/orders", a.placeOrder)
 			r.Get("/orders", a.listOrders)
 			r.Get("/orders/{id}", a.getOrder)
+			r.Get("/orders/{id}/tracking", a.tracking)
 			r.Post("/orders/{id}/cancel", a.cancelOrder)
 			r.Get("/addresses", a.listAddresses)
 			r.Post("/addresses", a.createAddress)
@@ -440,6 +441,16 @@ func (a *API) getOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	o, err := a.svc.GetOrder(r.Context(), userID(r), id)
 	respond(w, http.StatusOK, o, err)
+}
+
+func (a *API) tracking(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseUUID(chi.URLParam(r, "id"))
+	if !ok {
+		writeErr(w, &service.Error{Status: http.StatusNotFound, Code: "order_not_found", Message: "Order not found."})
+		return
+	}
+	t, err := a.svc.Tracking(r.Context(), userID(r), id)
+	respond(w, http.StatusOK, t, err)
 }
 
 func (a *API) cancelOrder(w http.ResponseWriter, r *http.Request) {
