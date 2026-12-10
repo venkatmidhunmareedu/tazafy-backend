@@ -175,13 +175,14 @@ type MerchantOrder struct {
 	Lat          *float64          `json:"lat"`
 	Lng          *float64          `json:"lng"`
 	CancelReason *string           `json:"cancel_reason"`
+	Note         *string           `json:"note"`
 	Delivery     *MerchantDelivery `json:"delivery"`
 }
 
 const moSQL = `select o.id, o.order_number, o.status, o.created_at, o.total_amount::text, o.customer_id, o.customer_name, o.customer_phone,
 		o.address, o.delivery_lat, o.delivery_lng, o.cancel_reason, coalesce(mc.trust_level, 'unknown'), coalesce(mc.strikes, 0),
 		d.id, d.status, r.id, ru.name, ru.phone, r.is_online, d.failure_reason, d.cod_amount::text, coalesce(d.cod_collected_at is not null, false),
-		d.assigned_at, d.picked_up_at, d.delivered_at
+		d.assigned_at, d.picked_up_at, d.delivered_at, o.note
 	from orders o
 	left join merchant_customers mc on mc.merchant_id = o.merchant_id and mc.user_id = o.customer_id
 	left join deliveries d on d.order_id = o.id
@@ -206,7 +207,7 @@ func (s *Service) queryMerchantOrders(ctx context.Context, tail string, args ...
 		if err := rows.Scan(&o.OrderID, &o.OrderNumber, &o.Status, &o.CreatedAt, &o.Total, &o.Customer.UserID, &o.Customer.Name, &o.Customer.Phone,
 			&o.Address, &o.Lat, &o.Lng, &o.CancelReason, &o.Customer.TrustLevel, &o.Customer.Strikes,
 			&did, &dstatus, &rid, &rname, &rphone, &online, &d.FailureReason, &cod, &d.CODCollected,
-			&assigned, &d.PickedUpAt, &d.DeliveredAt); err != nil {
+			&assigned, &d.PickedUpAt, &d.DeliveredAt, &o.Note); err != nil {
 			return nil, err
 		}
 		if did != nil {
@@ -240,8 +241,9 @@ func (s *Service) queryMerchantOrders(ctx context.Context, tail string, args ...
 
 // loadItems returns the lines of each order id.
 func (s *Service) loadItems(ctx context.Context, orderIDs []string) (map[string][]OrderLine, error) {
-	rows, err := s.Pool.Query(ctx, `select oi.order_id, oi.product_id, p.name, p.unit, oi.quantity, oi.unit_price::text
-		from order_items oi join products p on p.id = oi.product_id where oi.order_id = any($1::uuid[]) order by p.name, oi.id`, orderIDs)
+	rows, err := s.Pool.Query(ctx, `select oi.order_id, coalesce(oi.product_id, oi.id), oi.id, oi.product_id is null, coalesce(p.name, oi.name), coalesce(p.unit, ''),
+		oi.quantity, oi.unit_price::text
+		from order_items oi left join products p on p.id = oi.product_id where oi.order_id = any($1::uuid[]) order by (p.id is null), p.name, oi.id`, orderIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -250,7 +252,7 @@ func (s *Service) loadItems(ctx context.Context, orderIDs []string) (map[string]
 	for rows.Next() {
 		var oid string
 		var l OrderLine
-		if err := rows.Scan(&oid, &l.ProductID, &l.Name, &l.Unit, &l.Quantity, &l.UnitPrice); err != nil {
+		if err := rows.Scan(&oid, &l.ProductID, &l.LineID, &l.Added, &l.Name, &l.Unit, &l.Quantity, &l.UnitPrice); err != nil {
 			return nil, err
 		}
 		m[oid] = append(m[oid], l)

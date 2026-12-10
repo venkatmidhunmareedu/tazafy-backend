@@ -33,6 +33,7 @@ type PlaceInput struct {
 	Address        string
 	Lat, Lng       *float64
 	Items          []PlaceItem
+	Note           string // extras the shop should price by phone
 }
 
 type ResultItem struct {
@@ -108,6 +109,10 @@ func (s *Service) placeTx(ctx context.Context, tx pgx.Tx, in PlaceInput) (*Place
 		return nil, errInvalidName
 	} else if n > 0 {
 		name = cn
+	}
+	note, noteLen := trimLen(in.Note)
+	if noteLen > 300 {
+		return nil, fail(http.StatusUnprocessableEntity, "invalid_note", "The note must be 300 characters or fewer.")
 	}
 	if len(in.Items) == 0 {
 		return nil, errEmptyItems
@@ -245,7 +250,8 @@ func (s *Service) placeTx(ctx context.Context, tx pgx.Tx, in PlaceInput) (*Place
 
 	// 9. Order and items.
 	status := "placed"
-	if trust == "trusted" {
+	// An order with a note waits for the shop even from a trusted customer: lines can only be added before accepting.
+	if trust == "trusted" && note == "" {
 		status = "accepted"
 	}
 	code, err := rand.Int(rand.Reader, big.NewInt(10000))
@@ -253,9 +259,9 @@ func (s *Service) placeTx(ctx context.Context, tx pgx.Tx, in PlaceInput) (*Place
 		return nil, err
 	}
 	if err := tx.QueryRow(ctx, `insert into orders (merchant_id, order_number, customer_id, idempotency_key, customer_name, customer_phone,
-			address, status, delivery_code, total_amount, delivery_lat, delivery_lng)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text::numeric, $11, $12) returning id`,
-		merchantID, number, in.UserID, key, name, phone, address, status, fmt.Sprintf("%04d", code.Int64()), total, in.Lat, in.Lng).Scan(&oid); err != nil {
+			address, status, delivery_code, total_amount, delivery_lat, delivery_lng, note)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text::numeric, $11, $12, nullif($13, '')) returning id`,
+		merchantID, number, in.UserID, key, name, phone, address, status, fmt.Sprintf("%04d", code.Int64()), total, in.Lat, in.Lng, note).Scan(&oid); err != nil {
 		return nil, err
 	}
 	if _, err := tx.Exec(ctx, `insert into order_items (order_id, product_id, quantity, unit_price)
@@ -311,7 +317,7 @@ func loadResult(ctx context.Context, tx pgx.Tx, oid string, replay bool) (*Place
 	if err := tx.QueryRow(ctx, `select order_number, status, total_amount::text from orders where id = $1`, oid).Scan(&r.OrderNumber, &r.Status, &r.Total); err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(ctx, `select product_id, quantity, unit_price::text from order_items where order_id = $1 order by product_id`, oid)
+	rows, err := tx.Query(ctx, `select coalesce(product_id, id), quantity, unit_price::text from order_items where order_id = $1 order by product_id nulls last, id`, oid)
 	if err != nil {
 		return nil, err
 	}
@@ -487,7 +493,9 @@ type OrderSummary struct {
 }
 
 type OrderLine struct {
-	ProductID string      `json:"product_id"`
+	ProductID string      `json:"product_id"` // for an added line: the line id, so clients still have a unique key
+	LineID    string      `json:"line_id"`
+	Added     bool        `json:"added"` // typed by the shop; no product, and unit is ""
 	Name      string      `json:"name"`
 	Unit      string      `json:"unit"`
 	Quantity  int         `json:"quantity"`
@@ -502,6 +510,7 @@ type OrderDetail struct {
 	Lat           *float64    `json:"lat"`
 	Lng           *float64    `json:"lng"`
 	DeliveryCode  *string     `json:"delivery_code,omitempty"`
+	Note          *string     `json:"note"`
 	CancelReason  *string     `json:"cancel_reason"` // see docs/API.md for the formats
 	Items         []OrderLine `json:"items"`
 }
@@ -534,9 +543,9 @@ func (s *Service) ListOrders(ctx context.Context, userID string) ([]OrderSummary
 func (s *Service) GetOrder(ctx context.Context, userID, orderID string) (*OrderDetail, error) {
 	var o OrderDetail
 	var code *string
-	err := s.Pool.QueryRow(ctx, `select `+summaryCols+`, o.customer_name, o.customer_phone, o.address, o.delivery_lat, o.delivery_lng, o.delivery_code, o.cancel_reason
+	err := s.Pool.QueryRow(ctx, `select `+summaryCols+`, o.customer_name, o.customer_phone, o.address, o.delivery_lat, o.delivery_lng, o.delivery_code, o.cancel_reason, o.note
 		from orders o left join deliveries d on d.order_id = o.id where o.id = $1 and o.customer_id = $2`, orderID, userID).
-		Scan(append(o.dest(), &o.CustomerName, &o.CustomerPhone, &o.Address, &o.Lat, &o.Lng, &code, &o.CancelReason)...)
+		Scan(append(o.dest(), &o.CustomerName, &o.CustomerPhone, &o.Address, &o.Lat, &o.Lng, &code, &o.CancelReason, &o.Note)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
 	}
@@ -546,19 +555,12 @@ func (s *Service) GetOrder(ctx context.Context, userID, orderID string) (*OrderD
 	if o.Status != "placed" && o.Status != "cancelled" {
 		o.DeliveryCode = code
 	}
-	rows, err := s.Pool.Query(ctx, `select oi.product_id, p.name, p.unit, oi.quantity, oi.unit_price::text
-		from order_items oi join products p on p.id = oi.product_id where oi.order_id = $1 order by p.name, oi.id`, orderID)
+	items, err := s.loadItems(ctx, []string{orderID})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	o.Items = []OrderLine{}
-	for rows.Next() {
-		var l OrderLine
-		if err := rows.Scan(&l.ProductID, &l.Name, &l.Unit, &l.Quantity, &l.UnitPrice); err != nil {
-			return nil, err
-		}
-		o.Items = append(o.Items, l)
+	if o.Items = items[orderID]; o.Items == nil {
+		o.Items = []OrderLine{}
 	}
-	return &o, rows.Err()
+	return &o, nil
 }

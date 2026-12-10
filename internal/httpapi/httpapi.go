@@ -108,6 +108,9 @@ func New(svc *service.Service, o Options) http.Handler {
 					r.Patch("/shop", a.patchShop)
 					r.Get("/orders", a.merchantOrders)
 					r.Get("/orders/{id}", a.merchantOrder)
+					r.Post("/orders/{id}/items", a.addOrderLine)
+					r.Patch("/orders/{id}/items/{line}", a.updateOrderLine)
+					r.Delete("/orders/{id}/items/{line}", a.removeOrderLine)
 					r.Post("/orders/{id}/accept", orderRoute(a.svc.AcceptOrder, true))
 					r.Post("/orders/{id}/reject", orderRoute(a.svc.RejectOrder, false))
 					r.Post("/orders/{id}/status", orderRoute(a.svc.SetOrderStatus, false))
@@ -364,6 +367,7 @@ func (a *API) placeOrder(w http.ResponseWriter, r *http.Request) {
 		Address        string    `json:"address"`
 		Lat            *float64  `json:"lat"`
 		Lng            *float64  `json:"lng"`
+		Note           string    `json:"note"`
 		Items          []struct {
 			ProductID uuid.UUID `json:"product_id"`
 			Quantity  int       `json:"quantity"`
@@ -390,7 +394,7 @@ func (a *API) placeOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pi := service.PlaceInput{UserID: uid, IdempotencyKey: in.IdempotencyKey, MerchantID: in.MerchantID,
-		CustomerName: in.CustomerName, Address: in.Address, Lat: in.Lat, Lng: in.Lng}
+		CustomerName: in.CustomerName, Address: in.Address, Lat: in.Lat, Lng: in.Lng, Note: in.Note}
 	for _, it := range in.Items {
 		pi.Items = append(pi.Items, service.PlaceItem{ProductID: it.ProductID, Quantity: it.Quantity})
 	}

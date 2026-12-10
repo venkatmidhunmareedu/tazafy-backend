@@ -75,6 +75,51 @@ func orderRoute[B any](fn orderAction[B], optional bool) http.HandlerFunc {
 	}
 }
 
+func (a *API) addOrderLine(w http.ResponseWriter, r *http.Request) {
+	var in service.AddedLineInput
+	if err := decode(w, r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	oid, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	o, err := a.svc.AddOrderLine(r.Context(), mid(r), oid, in)
+	respond(w, http.StatusOK, o, err)
+}
+
+func (a *API) updateOrderLine(w http.ResponseWriter, r *http.Request) {
+	var in service.AddedLineInput
+	if err := decode(w, r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	oid, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	line, ok := pathID(w, r, "line")
+	if !ok {
+		return
+	}
+	o, err := a.svc.UpdateOrderLine(r.Context(), mid(r), oid, line, in)
+	respond(w, http.StatusOK, o, err)
+}
+
+func (a *API) removeOrderLine(w http.ResponseWriter, r *http.Request) {
+	oid, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	line, ok := pathID(w, r, "line")
+	if !ok {
+		return
+	}
+	o, err := a.svc.RemoveOrderLine(r.Context(), mid(r), oid, line)
+	respond(w, http.StatusOK, o, err)
+}
+
 func (a *API) shops(w http.ResponseWriter, r *http.Request) {
 	s, err := a.svc.Shops(r.Context(), userID(r))
 	respond(w, http.StatusOK, s, err)
