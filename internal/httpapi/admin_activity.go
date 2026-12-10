@@ -20,7 +20,7 @@ func activityFilter(r *http.Request) service.ActivityFilter {
 	q := r.URL.Query()
 	return service.ActivityFilter{Kind: q.Get("kind"), ActorRole: q.Get("actor_role"), ActorID: q.Get("actor_id"),
 		EntityType: q.Get("entity_type"), EntityID: q.Get("entity_id"), MerchantID: q.Get("merchant_id"),
-		ActionPrefix: q.Get("action_prefix"), App: q.Get("app"), Q: q.Get("q"), From: q.Get("from"), To: q.Get("to")}
+		ActionPrefix: q.Get("action_prefix"), App: q.Get("app"), Q: q.Get("q"), SubjectID: q.Get("subject_id"), From: q.Get("from"), To: q.Get("to")}
 }
 
 func (a *API) adminActivity(w http.ResponseWriter, r *http.Request) {

@@ -13,30 +13,34 @@ import (
 )
 
 type ActivityEntry struct {
-	ID           int64           `json:"id"`
-	At           time.Time       `json:"at"`
-	Kind         string          `json:"kind"`
-	Action       string          `json:"action"`
-	ActorID      *string         `json:"actor_id"`
-	ActorName    *string         `json:"actor_name"`
-	ActorRole    *string         `json:"actor_role"`
-	App          *string         `json:"app"`
-	MerchantID   *string         `json:"merchant_id"`
-	EntityType   *string         `json:"entity_type"`
-	EntityID     *string         `json:"entity_id"`
-	Summary      string          `json:"summary"`
-	Reason       string          `json:"reason,omitempty"`
-	Before       map[string]any  `json:"before,omitempty"`
-	After        map[string]any  `json:"after,omitempty"`
-	Meta         map[string]any  `json:"meta,omitempty"`
-	DirectChange bool            `json:"direct_change,omitempty"` // a change made outside the app ("Direct database change")
-	Details      []ActivityEntry `json:"details,omitempty"`
-	Txid         string          `json:"txid"` // entries of one transaction share it
-	txid         int64
+	ID             int64           `json:"id"`
+	At             time.Time       `json:"at"`
+	Kind           string          `json:"kind"`
+	Action         string          `json:"action"`
+	ActorID        *string         `json:"actor_id"`
+	ActorName      *string         `json:"actor_name"`
+	ActorRole      *string         `json:"actor_role"`
+	ActorRoleLabel string          `json:"actor_role_label"` // "platform owner", "shop owner", "rider", "customer", "system"...
+	App            *string         `json:"app"`
+	MerchantID     *string         `json:"merchant_id"`
+	EntityType     *string         `json:"entity_type"`
+	EntityID       *string         `json:"entity_id"`
+	EntityLabel    *string         `json:"entity_label"` // "#TZ-13", a person's or shop's name; null when the record is gone
+	Summary        string          `json:"summary"`
+	Reason         string          `json:"reason,omitempty"`
+	Before         map[string]any  `json:"before,omitempty"`
+	After          map[string]any  `json:"after,omitempty"`
+	Meta           map[string]any  `json:"meta,omitempty"`
+	Changes        []FieldChange   `json:"changes"`                 // change rows: only the fields that really changed; null for events
+	DirectChange   bool            `json:"direct_change,omitempty"` // a change made outside the app ("Direct database change")
+	Details        []ActivityEntry `json:"details,omitempty"`
+	Txid           string          `json:"txid"` // entries of one transaction share it
+	txid           int64
 }
 
 type ActivityFilter struct {
 	Kind, ActorRole, ActorID, EntityType, EntityID, MerchantID, ActionPrefix, App, Q, From, To string
+	SubjectID                                                                                  string // rows by OR about this person/shop
 }
 
 type ActivityPage struct {
@@ -81,15 +85,6 @@ func scanEntry(row pgx.Row) (ActivityEntry, error) {
 func (e *ActivityEntry) finish(mask bool) {
 	if r, ok := e.Meta["reason"].(string); ok {
 		e.Reason = r
-	}
-	if e.Kind == "change" {
-		e.DirectChange = e.App != nil && *e.App == "db"
-		if e.Summary == "" {
-			e.Summary = e.Action
-			if e.DirectChange {
-				e.Summary = "Direct database change: " + e.Action
-			}
-		}
 	}
 	if mask {
 		et := ""
@@ -159,9 +154,31 @@ func (s *Service) AdminActivity(ctx context.Context, f ActivityFilter, cursor st
 	if f.ActionPrefix != "" {
 		where = append(where, "starts_with(a.action, "+args.add(f.ActionPrefix)+")")
 	}
+	if f.SubjectID != "" {
+		p := args.add(f.SubjectID)
+		where = append(where, fmt.Sprintf(`(a.actor_user_id::text = %[1]s or a.entity_id = %[1]s or a.merchant_id::text = %[1]s
+			or a.meta ->> 'user_id' = %[1]s or a.meta ->> 'target_user_id' = %[1]s or a.meta ->> 'customer_id' = %[1]s
+			or a.meta ->> 'rider_id' = %[1]s or a.meta ->> 'order_id' = %[1]s
+			or coalesce(a.after, a.before) ->> 'user_id' = %[1]s or coalesce(a.after, a.before) ->> 'customer_id' = %[1]s
+			or a.entity_id in (select id::text from riders where user_id::text = %[1]s)
+			or a.meta ->> 'rider_id' in (select id::text from riders where user_id::text = %[1]s)
+			or coalesce(a.after, a.before) ->> 'rider_id' in (select id::text from riders where user_id::text = %[1]s))`, p))
+	}
 	if f.Q != "" {
-		p := args.add(f.Q)
-		where = append(where, fmt.Sprintf(`(strpos(lower(coalesce(a.summary, '')), lower(%[1]s)) > 0 or a.meta ->> 'phone' = %[1]s or a.entity_id = %[1]s)`, p))
+		if n, strict, ok := parseOrderQuery(f.Q); ok && strict {
+			// order number: stored summaries say #TZ-n (older ones "#n"), meta has order_number, order/delivery rows point at the order
+			np := args.add(int32(n))
+			where = append(where, fmt.Sprintf(`(a.meta ->> 'order_number' = %[1]s::int::text
+				or (a.entity_type = 'order' and a.entity_id in (select id::text from orders where order_number = %[1]s::int))
+				or (a.entity_type = 'delivery' and a.entity_id in (select d.id::text from deliveries d join orders o on o.id = d.order_id where o.order_number = %[1]s::int)))`, np))
+		} else {
+			p := args.add(f.Q)
+			cond := fmt.Sprintf(`strpos(lower(coalesce(a.summary, '')), lower(%[1]s)) > 0 or a.meta ->> 'phone' = %[1]s or a.entity_id = %[1]s`, p)
+			if ok {
+				cond += fmt.Sprintf(" or a.meta ->> 'order_number' = %s::int::text", args.add(int32(n)))
+			}
+			where = append(where, "("+cond+")")
+		}
 	}
 	from, err := parseWhen(f.From, false)
 	if err != nil {
@@ -224,18 +241,27 @@ func (s *Service) AdminActivity(ctx context.Context, f ActivityFilter, cursor st
 			if err != nil {
 				return nil, err
 			}
-			d.finish(true)
 			details[d.txid] = append(details[d.txid], d)
 		}
 		if err := dr.Err(); err != nil {
 			return nil, err
 		}
 	}
+	var all []*ActivityEntry
 	for i := range pg.Items {
-		pg.Items[i].finish(true)
 		if pg.Items[i].Kind == "event" {
 			pg.Items[i].Details = details[pg.Items[i].txid]
 		}
+		all = append(all, &pg.Items[i])
+		for j := range pg.Items[i].Details {
+			all = append(all, &pg.Items[i].Details[j])
+		}
+	}
+	if err := s.decorate(ctx, all, true); err != nil {
+		return nil, err
+	}
+	for _, e := range all {
+		e.finish(true)
 	}
 	return &pg, nil
 }
@@ -249,7 +275,7 @@ func (s *Service) AdminActivityEntry(ctx context.Context, id int64) (*ActivityEn
 	if err != nil {
 		return nil, err
 	}
-	e.finish(false)
+	all := []*ActivityEntry{&e}
 	if e.Kind == "event" {
 		rows, err := s.Pool.Query(ctx, `select `+activityCols+` from activity_log a left join users au on au.id = a.actor_user_id
 			where a.kind = 'change' and a.txid = $1 order by a.id`, e.txid)
@@ -262,10 +288,20 @@ func (s *Service) AdminActivityEntry(ctx context.Context, id int64) (*ActivityEn
 			if err != nil {
 				return nil, err
 			}
-			d.finish(false)
 			e.Details = append(e.Details, d)
 		}
-		return &e, rows.Err()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		for i := range e.Details {
+			all = append(all, &e.Details[i])
+		}
+	}
+	if err := s.decorate(ctx, all, false); err != nil {
+		return nil, err
+	}
+	for _, x := range all {
+		x.finish(false)
 	}
 	return &e, nil
 }

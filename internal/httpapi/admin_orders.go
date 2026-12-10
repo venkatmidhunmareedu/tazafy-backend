@@ -93,6 +93,6 @@ func (a *API) adminRiders(w http.ResponseWriter, r *http.Request) {
 func (a *API) adminProducts(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	n, _ := strconv.Atoi(q.Get("limit"))
-	l, err := a.svc.AdminProducts(r.Context(), q.Get("filter"), q.Get("merchant_id"), n)
+	l, err := a.svc.AdminProducts(r.Context(), q.Get("filter"), q.Get("merchant_id"), q.Get("window"), n)
 	respond(w, http.StatusOK, l, err)
 }

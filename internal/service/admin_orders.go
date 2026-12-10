@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -86,6 +87,20 @@ type AdminOrderFilter struct {
 	Limit                           int
 }
 
+var orderQueryRe = regexp.MustCompile(`(?i)^(#)?\s*(tz\s*-?\s*)?(\d{1,9})$`)
+
+// parseOrderQuery reads an order number out of "9", "#9", "TZ-9", "#TZ-9", "tz9", "tz-9" (any case, optional spaces).
+// strict means the text can only be an order number: it had a # or TZ, or is short enough (at most 4 digits) that it
+// is not a phone fragment, so names and phones are not searched.
+func parseOrderQuery(q string) (n int64, strict, ok bool) {
+	m := orderQueryRe.FindStringSubmatch(strings.TrimSpace(q))
+	if m == nil {
+		return 0, false, false
+	}
+	n, _ = strconv.ParseInt(m[3], 10, 64)
+	return n, m[1] != "" || m[2] != "" || len(m[3]) <= 4, true
+}
+
 var ist = time.FixedZone("IST", 5*3600+1800)
 
 func parseAdminTime(field, v string, end bool) (*time.Time, error) {
@@ -126,12 +141,16 @@ func (s *Service) AdminListOrders(ctx context.Context, f AdminOrderFilter) (*Adm
 		where = append(where, "o.merchant_id = "+arg(f.MerchantID)+"::uuid")
 	}
 	if q := strings.TrimSpace(f.Q); q != "" {
-		p := arg("%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%")
-		c := fmt.Sprintf(`(o.customer_name ilike %s or o.customer_phone like %s or m.name ilike %s`, p, p, p)
-		if n, err := strconv.ParseInt(strings.TrimPrefix(q, "#"), 10, 32); err == nil {
-			c += " or o.order_number = " + arg(n)
+		if n, strict, ok := parseOrderQuery(q); ok && strict {
+			where = append(where, "o.order_number = "+arg(n))
+		} else {
+			p := arg("%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%")
+			c := fmt.Sprintf(`(o.customer_name ilike %s or o.customer_phone like %s or m.name ilike %s`, p, p, p)
+			if ok {
+				c += " or o.order_number = " + arg(n)
+			}
+			where = append(where, c+")")
 		}
-		where = append(where, c+")")
 	}
 	from, err := parseAdminTime("from", f.From, false)
 	if err != nil {
@@ -221,18 +240,20 @@ type AdminOrderActions struct {
 }
 
 type TimelineEntry struct {
-	ID        int64           `json:"id"`
-	At        time.Time       `json:"at"`
-	Kind      string          `json:"kind"`
-	Action    string          `json:"action"`
-	ActorID   *string         `json:"actor_id"`
-	ActorName *string         `json:"actor_name"`
-	ActorRole *string         `json:"actor_role"`
-	App       *string         `json:"app"`
-	Summary   *string         `json:"summary"`
-	Before    json.RawMessage `json:"before"`
-	After     json.RawMessage `json:"after"`
-	Meta      json.RawMessage `json:"meta"`
+	ID             int64           `json:"id"`
+	At             time.Time       `json:"at"`
+	Kind           string          `json:"kind"`
+	Action         string          `json:"action"`
+	ActorID        *string         `json:"actor_id"`
+	ActorName      *string         `json:"actor_name"`
+	ActorRole      *string         `json:"actor_role"`
+	ActorRoleLabel string          `json:"actor_role_label"`
+	App            *string         `json:"app"`
+	Summary        *string         `json:"summary"`
+	Changes        []FieldChange   `json:"changes"` // change rows: the fields that really changed; null for events
+	Before         json.RawMessage `json:"before"`
+	After          json.RawMessage `json:"after"`
+	Meta           json.RawMessage `json:"meta"`
 }
 
 type AdminOrder struct {
@@ -316,7 +337,7 @@ func (s *Service) AdminGetOrder(ctx context.Context, orderID string) (*AdminOrde
 
 // orderTimeline is the order's and its delivery's activity_log rows (events and change rows), oldest first.
 func (s *Service) orderTimeline(ctx context.Context, orderID string) ([]TimelineEntry, error) {
-	rows, err := s.Pool.Query(ctx, `select l.id, l.at, l.kind, l.action, l.actor_user_id::text, u.name, l.actor_role, l.app, l.summary, l.before, l.after, l.meta
+	rows, err := s.Pool.Query(ctx, `select l.id, l.at, l.kind, l.action, l.actor_user_id::text, u.name, l.actor_role, l.app, l.summary, l.before, l.after, l.meta, l.entity_type, l.entity_id
 		from activity_log l left join users u on u.id = l.actor_user_id
 		where (l.entity_type = 'order' and l.entity_id = $1)
 		   or (l.entity_type = 'delivery' and l.entity_id in (select id::text from deliveries where order_id::text = $1))
@@ -326,14 +347,38 @@ func (s *Service) orderTimeline(ctx context.Context, orderID string) ([]Timeline
 	}
 	defer rows.Close()
 	out := []TimelineEntry{}
+	var es []*ActivityEntry
 	for rows.Next() {
 		var t TimelineEntry
-		if err := rows.Scan(&t.ID, &t.At, &t.Kind, &t.Action, &t.ActorID, &t.ActorName, &t.ActorRole, &t.App, &t.Summary, &t.Before, &t.After, &t.Meta); err != nil {
+		var before, after, meta []byte
+		e := &ActivityEntry{}
+		if err := rows.Scan(&t.ID, &t.At, &t.Kind, &t.Action, &t.ActorID, &t.ActorName, &t.ActorRole, &t.App, &t.Summary, &before, &after, &meta, &e.EntityType, &e.EntityID); err != nil {
 			return nil, err
 		}
-		out = append(out, t)
+		t.Before, t.After, t.Meta = before, after, meta
+		e.Kind, e.Action, e.ActorRole, e.App = t.Kind, t.Action, t.ActorRole, t.App
+		if before != nil {
+			_ = json.Unmarshal(before, &e.Before)
+		}
+		if after != nil {
+			_ = json.Unmarshal(after, &e.After)
+		}
+		out, es = append(out, t), append(es, e)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.decorate(ctx, es, true); err != nil {
+		return nil, err
+	}
+	for i, e := range es {
+		out[i].ActorRoleLabel, out[i].Changes = e.ActorRoleLabel, e.Changes
+		if e.Kind == "change" && out[i].Summary == nil {
+			sm := e.Summary
+			out[i].Summary = &sm
+		}
+	}
+	return out, nil
 }
 
 // adminOrderAction locks the order and its delivery, runs fn, commits and returns the fresh order.
@@ -365,8 +410,12 @@ type AdminAssignInput struct {
 	Reason  string `json:"reason"`
 }
 
+// orderRef is how an order number is always written.
+func orderRef(n int) string { return fmt.Sprintf("#TZ-%d", n) }
+
 // AdminAssignOrder assigns or reassigns the order's one delivery row to a rider (order 'ready'; delivery assigned,
-// accepted or declined). Event delivery.assigned, meta reassigned_from.
+// accepted or declined). Event delivery.assigned; a reassign also has meta reassigned, reassigned_from (rider id),
+// from_name and to_name, and its summary says "reassigned ... from X to Y".
 func (s *Service) AdminAssignOrder(ctx context.Context, orderID string, in AdminAssignInput) (*AdminOrder, error) {
 	if _, err := uuid.Parse(in.RiderID); err != nil {
 		return nil, errMissing
@@ -386,8 +435,16 @@ func (s *Service) AdminAssignOrder(ctx context.Context, orderID string, in Admin
 			return errMissing
 		}
 		var from any
+		var fromName string
 		if o.d != nil && o.d.riderID != nil && *o.d.riderID != in.RiderID {
 			from = *o.d.riderID
+			if err := tx.QueryRow(ctx, `select u.name from riders r join users u on u.id = r.user_id where r.id = $1`, from).Scan(&fromName); err != nil {
+				return err
+			}
+		}
+		var toName string
+		if err := tx.QueryRow(ctx, `select u.name from riders r join users u on u.id = r.user_id where r.id = $1`, in.RiderID).Scan(&toName); err != nil {
+			return err
 		}
 		did, err := s.assignLocked(ctx, tx, o, in.RiderID, true)
 		if errors.Is(err, errTransition) {
@@ -396,9 +453,13 @@ func (s *Service) AdminAssignOrder(ctx context.Context, orderID string, in Admin
 		if err != nil {
 			return err
 		}
-		_, err = s.event(ctx, tx, Event{Action: "delivery.assigned", EntityType: "delivery", EntityID: did, MerchantID: o.merchant, Reason: reason,
-			Summary: fmt.Sprintf("Admin assigned order #%d to a rider", o.number),
-			Meta:    map[string]any{"order_id": o.id, "order_number": o.number, "rider_id": in.RiderID, "reassigned_from": from, "by_admin": true}})
+		meta := map[string]any{"order_id": o.id, "order_number": o.number, "rider_id": in.RiderID, "reassigned_from": from, "by_admin": true, "to_name": toName}
+		summary := fmt.Sprintf("{actor} assigned %s to %s", orderRef(o.number), toName)
+		if from != nil {
+			meta["reassigned"], meta["from_name"] = true, fromName
+			summary = fmt.Sprintf("{actor} reassigned %s from %s to %s", orderRef(o.number), fromName, toName)
+		}
+		_, err = s.event(ctx, tx, Event{Action: "delivery.assigned", EntityType: "delivery", EntityID: did, MerchantID: o.merchant, Reason: reason, Summary: summary, Meta: meta})
 		return err
 	})
 }
@@ -432,7 +493,7 @@ func (s *Service) AdminFailDelivery(ctx context.Context, orderID string, in Admi
 			return err
 		}
 		_, err := s.event(ctx, tx, Event{Action: "delivery.failed", EntityType: "delivery", EntityID: did, MerchantID: o.merchant, Reason: note,
-			Summary: fmt.Sprintf("Admin marked delivery of order #%d failed (%s)", o.number, in.Reason),
+			Summary: fmt.Sprintf("{actor} marked %s failed (%s)", orderRef(o.number), strings.ReplaceAll(in.Reason, "_", " ")),
 			Meta:    map[string]any{"order_id": o.id, "order_number": o.number, "failure_reason": in.Reason, "by_admin": true, "strike": strikeableReason[in.Reason]}})
 		return err
 	})
@@ -467,7 +528,8 @@ func (s *Service) AdminOverrideDelivery(ctx context.Context, orderID string, in 
 			return ErrInvalidTransition
 		}
 		var owed bool
-		if err := tx.QueryRow(ctx, `select coalesce(cod_amount, 0) > 0 from deliveries where id = $1`, o.d.id).Scan(&owed); err != nil {
+		var cod string
+		if err := tx.QueryRow(ctx, `select coalesce(cod_amount, 0) > 0, coalesce(cod_amount, 0)::text from deliveries where id = $1`, o.d.id).Scan(&owed, &cod); err != nil {
 			return err
 		}
 		if owed && !in.CODCollected {
@@ -476,9 +538,12 @@ func (s *Service) AdminOverrideDelivery(ctx context.Context, orderID string, in 
 		if err := s.overrideLocked(ctx, tx, o, actorOf(ctx).id, reason); err != nil {
 			return err
 		}
+		summary := fmt.Sprintf("{actor} completed %s without the code", orderRef(o.number))
+		if owed && in.CODCollected {
+			summary += " · ₹" + strings.TrimSuffix(cod, ".00") + " collected"
+		}
 		_, err := s.event(ctx, tx, Event{Action: "delivery.overridden", EntityType: "delivery", EntityID: o.d.id, MerchantID: o.merchant, Reason: reason,
-			Summary: fmt.Sprintf("Admin completed delivery of order #%d without the code", o.number),
-			Meta:    map[string]any{"order_id": o.id, "order_number": o.number, "cod_collected": in.CODCollected, "by_admin": true}})
+			Summary: summary, Meta: map[string]any{"order_id": o.id, "order_number": o.number, "cod_collected": in.CODCollected, "cod_amount": cod, "by_admin": true}})
 		return err
 	})
 }
@@ -500,7 +565,7 @@ func (s *Service) AdminCancelOrder(ctx context.Context, orderID string, in Reaso
 			return err
 		}
 		_, err := s.event(ctx, tx, Event{Action: "order.cancelled", EntityType: "order", EntityID: o.id, MerchantID: o.merchant, Reason: reason,
-			Summary: fmt.Sprintf("Admin cancelled order #%d", o.number),
+			Summary: fmt.Sprintf("{actor} cancelled %s", orderRef(o.number)),
 			Meta:    map[string]any{"order_number": o.number, "delivery_id": did, "by_admin": true}})
 		return err
 	})
@@ -558,8 +623,8 @@ type AdminProduct struct {
 	StockQty   int    `json:"stock_qty"`
 }
 
-// AdminProducts is the read-only Products & stock list. filter: low (1..5 left), out, best (sold this week, most first), slow (least first).
-func (s *Service) AdminProducts(ctx context.Context, filter, merchant string, limit int) ([]AdminProduct, error) {
+// AdminProducts is the read-only Products & stock list. filter: low (1..5 left), out, best (sold in the window, most first; items with no sales in it are left out; window=week (default) or today), slow (least first).
+func (s *Service) AdminProducts(ctx context.Context, filter, merchant, window string, limit int) ([]AdminProduct, error) {
 	cond, order := "true", "m.name, p.name, p.id"
 	switch filter {
 	case "":
@@ -568,7 +633,14 @@ func (s *Service) AdminProducts(ctx context.Context, filter, merchant string, li
 	case "out":
 		cond = "p.stock_qty = 0"
 	case "best":
-		cond, order = "w.qty > 0", "w.qty desc, p.name, p.id"
+		switch window {
+		case "", "week":
+			cond, order = "w.qty > 0", "w.qty desc, p.name, p.id"
+		case "today":
+			cond, order = "w.today > 0", "w.today desc, w.qty desc, p.name, p.id"
+		default:
+			return nil, invalid("window must be today or week.")
+		}
 	case "slow":
 		order = "coalesce(w.qty, 0), p.name, p.id"
 	default:

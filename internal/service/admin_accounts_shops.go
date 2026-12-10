@@ -209,7 +209,7 @@ func (s *Service) AdminCreateShop(ctx context.Context, ops AccountOps, in Create
 		if err != nil {
 			return err
 		}
-		_, err = s.event(ctx, tx, Event{Action: "shop.created", EntityType: "merchant", EntityID: id, MerchantID: id, Summary: "Created shop " + name})
+		_, err = s.event(ctx, tx, Event{Action: "shop.created", EntityType: "merchant", EntityID: id, MerchantID: id, Summary: "{actor} created shop " + name})
 		return err
 	})
 	if err != nil {
@@ -278,7 +278,7 @@ func (s *Service) AdminPatchShop(ctx context.Context, id string, in PatchShopIn)
 			meta["min_order_amount"] = *minOrder
 		}
 		_, err := s.event(ctx, tx, Event{Action: "shop.updated", EntityType: "merchant", EntityID: id, MerchantID: id, Reason: reason,
-			Summary: "Updated shop " + before, Meta: meta})
+			Summary: "{actor} updated shop " + before, Meta: meta})
 		return err
 	})
 	if err != nil {
@@ -407,7 +407,7 @@ func (s *Service) AdminSetShopTrust(ctx context.Context, customer string, in Sho
 			return err
 		}
 		_, err = s.event(ctx, tx, Event{Action: "customer.trust_changed", EntityType: "merchant_customer", EntityID: in.MerchantID + ":" + customer,
-			MerchantID: in.MerchantID, Reason: reason, Summary: fmt.Sprintf("%s is now %s at %s", u.Name, in.TrustLevel, shop),
+			MerchantID: in.MerchantID, Reason: reason, Summary: fmt.Sprintf("{actor} set %s to %s at %s", u.Name, in.TrustLevel, shop),
 			Meta: map[string]any{"by_admin": true, "from": from, "to": in.TrustLevel, "strikes_before": strikes, "strikes_reset": reset && strikes > 0, "user_id": customer}})
 		return err
 	})

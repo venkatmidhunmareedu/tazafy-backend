@@ -71,7 +71,7 @@ type Summary struct {
 	FailedCODAmount  Pair[string] `json:"failed_cod_amount"`
 	NewCustomers     Pair[int]    `json:"new_customers"`
 	TrustedCustomers Pair[int]    `json:"trusted_customers"`
-	PendingOrders    int          `json:"pending_orders"` // right now: placed, accepted, packing, ready
+	PendingOrders    int          `json:"pending_orders"` // right now: placed, accepted, packing, ready, minus orders whose delivery already ended
 	FlaggedCustomers int          `json:"flagged_customers"`
 }
 
@@ -144,7 +144,8 @@ func (s *Service) AnalyticsSummary(ctx context.Context, period, merchantID strin
 		Scan(&out.TrustedCustomers.Current, &out.TrustedCustomers.Previous); err != nil {
 		return nil, err
 	}
-	if err = s.Pool.QueryRow(ctx, `select count(*) from orders o where o.status in ('placed','accepted','packing','ready') and `+mf, merchantID).Scan(&out.PendingOrders); err != nil {
+	if err = s.Pool.QueryRow(ctx, `select count(*) from orders o left join deliveries d on d.order_id = o.id
+		where o.status in ('placed','accepted','packing','ready') and (d.id is null or d.status not in ('delivered', 'failed', 'cancelled')) and `+mf, merchantID).Scan(&out.PendingOrders); err != nil {
 		return nil, err
 	}
 	fl, err := s.flaggedCount(ctx)
@@ -446,7 +447,7 @@ const stuckSQL = `select o.id, o.order_number, o.merchant_id, m.name, k.kind, o.
 		union all
 		select o.id, 'ready', o.ready_at from orders o
 			where o.status = 'ready' and o.ready_at < now() - make_interval(secs => $2)
-			and not exists (select 1 from deliveries d where d.order_id = o.id and d.status in ('accepted', 'picked_up', 'arrived', 'delivered'))
+			and not exists (select 1 from deliveries d where d.order_id = o.id and d.status in ('accepted', 'picked_up', 'arrived', 'delivered', 'failed'))
 		union all
 		select d.order_id, 'arrived', d.arrived_at from deliveries d
 			where d.status = 'arrived' and d.arrived_at < now() - make_interval(secs => $3)

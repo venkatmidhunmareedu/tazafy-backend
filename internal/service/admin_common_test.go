@@ -66,3 +66,36 @@ func TestRequireReasonAndMask(t *testing.T) {
 		t.Fatal(MaskPhone("9876544521"))
 	}
 }
+
+func TestParseOrderQuery(t *testing.T) {
+	for q, want := range map[string]bool{"9": true, "#9": true, "TZ-9": true, "#TZ-9": true, "tz9": true, "tz-9": true, " # Tz - 9 ": true} {
+		if n, strict, ok := parseOrderQuery(q); !ok || n != 9 || !strict || !want {
+			t.Errorf("%q: %d %v %v", q, n, strict, ok)
+		}
+	}
+	for _, q := range []string{"", "tz", "Asha", "9x", "TZ-9-1"} {
+		if _, _, ok := parseOrderQuery(q); ok {
+			t.Errorf("%q parsed", q)
+		}
+	}
+	if _, strict, ok := parseOrderQuery("98765"); !ok || strict {
+		t.Errorf("long digits must also search phones: %v %v", strict, ok)
+	}
+}
+
+func TestChangeSummary(t *testing.T) {
+	s := func(v string) *string { return &v }
+	app := func(v string) *string { return &v }
+	e := &ActivityEntry{Action: "orders.update", EntityType: s("order"), EntityLabel: s("#TZ-13"), App: app("merchant")}
+	if got := changeSummary(e); got != "Order #TZ-13 updated" {
+		t.Error(got)
+	}
+	e = &ActivityEntry{Action: "users.update", EntityType: s("user"), EntityLabel: s("QA Staff"), DirectChange: true}
+	if got := changeSummary(e); got != "Direct database change · Account QA Staff" {
+		t.Error(got)
+	}
+	e = &ActivityEntry{Action: "orders.insert", EntityType: s("order")}
+	if got := changeSummary(e); got != "Order created" {
+		t.Error(got)
+	}
+}

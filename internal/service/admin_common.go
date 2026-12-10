@@ -76,7 +76,8 @@ type AdminNotice struct {
 	MerchantID string `json:"merchant_id,omitempty"`
 }
 
-// Event is one named activity_log row. Summary is the human sentence stored at write time; Reason (if set) goes into
+// Event is one named activity_log row. Summary is the human sentence stored at write time; a "{actor}" in it becomes
+// the acting user's name ("System" when there is none), so summaries lead with who did it; Reason (if set) goes into
 // Meta["reason"].
 type Event struct {
 	Action     string // e.g. "account.disabled"
@@ -93,6 +94,17 @@ type Event struct {
 func (s *Service) event(ctx context.Context, tx pgx.Tx, e Event) (int64, error) {
 	if e.Action == "" {
 		return 0, errors.New("event: action required")
+	}
+	if strings.Contains(e.Summary, "{actor}") {
+		var name *string
+		if err := tx.QueryRow(ctx, `select name from users where id = nullif(current_setting('app.actor_id', true), '')::uuid`).Scan(&name); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return 0, err
+		}
+		who := "System"
+		if name != nil {
+			who = *name
+		}
+		e.Summary = strings.Replace(e.Summary, "{actor}", who, 1)
 	}
 	meta := map[string]any{}
 	for k, v := range e.Meta {

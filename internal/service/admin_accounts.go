@@ -265,17 +265,25 @@ func (s *Service) rolesFor(ctx context.Context, ids []string) (map[string][]Acco
 }
 
 type AccountDetail struct {
-	UserID     string        `json:"user_id"`
-	Name       string        `json:"name"`
-	Phone      string        `json:"phone"`
-	Disabled   bool          `json:"disabled"`
-	DisabledAt *time.Time    `json:"disabled_at"`
-	CreatedAt  time.Time     `json:"created_at"`
-	LastActive *time.Time    `json:"last_active"`
-	SignIn     []string      `json:"sign_in"`
-	Roles      []AccountRole `json:"roles"`
-	OrderCount int           `json:"order_count"`
-	Rider      *AccountRider `json:"rider,omitempty"` // present when the person is a rider
+	UserID     string           `json:"user_id"`
+	Name       string           `json:"name"`
+	Phone      string           `json:"phone"`
+	Disabled   *AccountDisabled `json:"disabled"` // null unless the whole account is disabled; rider access removal is rider.access
+	DisabledAt *time.Time       `json:"disabled_at"`
+	CreatedAt  time.Time        `json:"created_at"`
+	LastActive *time.Time       `json:"last_active"`
+	SignIn     []string         `json:"sign_in"`
+	Roles      []AccountRole    `json:"roles"`
+	OrderCount int              `json:"order_count"`
+	Rider      *AccountRider    `json:"rider,omitempty"` // present when the person is a rider
+}
+
+// AccountDisabled says when, by whom and why the account was disabled (from the latest account.disabled event; by and
+// reason are null when it was done outside the app).
+type AccountDisabled struct {
+	At     time.Time  `json:"at"`
+	By     *PersonRef `json:"by"`
+	Reason *string    `json:"reason"`
 }
 
 type PersonRef struct {
@@ -287,6 +295,7 @@ type PersonRef struct {
 // (null when access is on, or the change predates the activity log).
 type AccountRider struct {
 	RiderID    string     `json:"rider_id"`
+	Access     string     `json:"access"` // on | removed (rider access only; the account itself may still be fine)
 	IsOnline   bool       `json:"is_online"`
 	LastSeenAt *time.Time `json:"last_seen_at"`
 	DisabledAt *time.Time `json:"disabled_at"`
@@ -304,7 +313,21 @@ func (s *Service) AdminAccount(ctx context.Context, id string) (*AccountDetail, 
 	if err != nil {
 		return nil, err
 	}
-	d.Disabled = d.DisabledAt != nil
+	if d.DisabledAt != nil {
+		d.Disabled = &AccountDisabled{At: *d.DisabledAt}
+		var by, name, reason *string
+		err = s.Pool.QueryRow(ctx, `select a.actor_user_id::text, u.name, a.meta ->> 'reason' from activity_log a left join users u on u.id = a.actor_user_id
+			where a.action = 'account.disabled' and a.entity_id = $1 order by a.id desc limit 1`, id).Scan(&by, &name, &reason)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if err == nil {
+			d.Disabled.Reason = reason
+			if by != nil && name != nil {
+				d.Disabled.By = &PersonRef{ID: *by, Name: *name}
+			}
+		}
+	}
 	rows, err := s.Pool.Query(ctx, `select provider from auth_identities where user_id = $1 order by provider`, id)
 	if err != nil {
 		return nil, err
@@ -324,7 +347,9 @@ func (s *Service) AdminAccount(ctx context.Context, id string) (*AccountDetail, 
 	err = s.Pool.QueryRow(ctx, `select id::text, is_online, last_seen_at, disabled_at from riders where user_id = $1`, id).Scan(&rd.RiderID, &rd.IsOnline, &rd.LastSeenAt, &rd.DisabledAt)
 	switch {
 	case err == nil:
+		rd.Access = "on"
 		if rd.DisabledAt != nil {
+			rd.Access = "removed"
 			var by PersonRef
 			err = s.Pool.QueryRow(ctx, `select a.actor_user_id::text, u.name from activity_log a join users u on u.id = a.actor_user_id
 				where a.action = 'rider.access_changed' and a.entity_id = $1 and a.meta ->> 'enabled' = 'false' and a.actor_user_id is not null
@@ -362,6 +387,7 @@ type CreateAccountIn struct {
 
 type CreateAccountOut struct {
 	UserID       string `json:"user_id"`
+	Name         string `json:"name"`          // the stored name: an existing person keeps theirs, whatever was typed
 	Existing     bool   `json:"existing"`      // the phone already belonged to a person; the role was added to them
 	PasswordKept bool   `json:"password_kept"` // they already had a password, which was left alone
 }
@@ -408,7 +434,10 @@ func (s *Service) AdminCreateAccount(ctx context.Context, ops AccountOps, in Cre
 			}
 			id, existing, kept, err := s.addAdminTx(ctx, tx, "", in.Name, in.Phone, in.Password, role)
 			out = CreateAccountOut{UserID: id, Existing: existing, PasswordKept: kept}
-			return err
+			if err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, `select name from users where id = $1`, id).Scan(&out.Name)
 		}
 		id, found, hasPw, err := personByPhone(ctx, tx, in.Phone)
 		if err != nil {
@@ -461,13 +490,13 @@ func (s *Service) AdminCreateAccount(ctx context.Context, ops AccountOps, in Cre
 		if err := tx.QueryRow(ctx, `select id::text from users where phone = $1`, in.Phone).Scan(&id); err != nil {
 			return err
 		}
-		out = CreateAccountOut{UserID: id, Existing: found, PasswordKept: found && hasPw}
 		var name string
 		if err := tx.QueryRow(ctx, `select name from users where id = $1`, id).Scan(&name); err != nil {
 			return err
 		}
+		out = CreateAccountOut{UserID: id, Name: name, Existing: found, PasswordKept: found && hasPw}
 		_, err = s.event(ctx, tx, Event{Action: "account.created", EntityType: "user", EntityID: id, MerchantID: in.MerchantID,
-			Summary: fmt.Sprintf("Created %s account for %s", in.Type, name),
+			Summary: createdSummary(in.Type, name, found),
 			Meta:    map[string]any{"type": in.Type, "role": role, "existing": found, "password_kept": out.PasswordKept}})
 		return err
 	})
@@ -475,6 +504,14 @@ func (s *Service) AdminCreateAccount(ctx context.Context, ops AccountOps, in Cre
 		return nil, err
 	}
 	return &out, nil
+}
+
+// createdSummary: "Admin created a staff account for X", or, when the phone already belonged to someone, "added the staff role".
+func createdSummary(typ, name string, existing bool) string {
+	if existing {
+		return fmt.Sprintf("{actor} added the %s role to %s", typ, name)
+	}
+	return fmt.Sprintf("{actor} created a %s account for %s", typ, name)
 }
 
 func cmpErr(err, fallback error) error {
@@ -536,7 +573,7 @@ func (s *Service) addAdminTx(ctx context.Context, tx pgx.Tx, userID, name, phone
 		return "", false, false, err
 	}
 	_, err = s.event(ctx, tx, Event{Action: "admin.added", EntityType: "platform_admin", EntityID: id,
-		Summary: fmt.Sprintf("Made %s an %s", name, role), Meta: map[string]any{"role": role, "existing": existing, "password_kept": kept}})
+		Summary: fmt.Sprintf("{actor} made %s an %s", name, role), Meta: map[string]any{"role": role, "existing": existing, "password_kept": kept}})
 	return id, existing, kept, err
 }
 
@@ -574,9 +611,9 @@ func (s *Service) AdminSetDisabled(ctx context.Context, target string, disable b
 		if _, err := tx.Exec(ctx, `update users set blocked_at = case when $2 then now() end where id = $1`, target, disable); err != nil {
 			return err
 		}
-		action, verb := "account.enabled", "Enabled"
+		action, verb := "account.enabled", "enabled"
 		if disable {
-			action, verb = "account.disabled", "Disabled"
+			action, verb = "account.disabled", "disabled"
 			if err := revokeRefresh(ctx, tx, target); err != nil {
 				return err
 			}
@@ -589,7 +626,7 @@ func (s *Service) AdminSetDisabled(ctx context.Context, target string, disable b
 			return err
 		}
 		_, err = s.event(ctx, tx, Event{Action: action, EntityType: "user", EntityID: target, Reason: reason,
-			Summary: fmt.Sprintf("%s account of %s", verb, u.Name), Meta: map[string]any{"roles": labels}})
+			Summary: fmt.Sprintf("{actor} %s %s's account", verb, u.Name), Meta: map[string]any{"roles": labels}})
 		return err
 	})
 }
@@ -633,7 +670,7 @@ func (s *Service) AdminResetPassword(ctx context.Context, target, password, reas
 			return err
 		}
 		_, err = s.event(ctx, tx, Event{Action: "account.password_reset", EntityType: "user", EntityID: target, Reason: reason,
-			Summary: fmt.Sprintf("Reset password of %s", u.Name)})
+			Summary: fmt.Sprintf("{actor} reset %s's password", u.Name)})
 		return err
 	})
 }
@@ -718,7 +755,7 @@ func (s *Service) AdminSetMembership(ctx context.Context, target, merchant, role
 			return err
 		}
 		_, err = s.event(ctx, tx, Event{Action: "account.role_changed", EntityType: "user", EntityID: target, MerchantID: merchant, Reason: reason,
-			Summary: fmt.Sprintf("%s is now %s at %s", u.Name, role, shop), Meta: map[string]any{"merchant_id": merchant, "from": from, "to": role}})
+			Summary: fmt.Sprintf("{actor} made %s %s at %s", u.Name, role, shop), Meta: map[string]any{"merchant_id": merchant, "from": from, "to": role}})
 		return err
 	})
 }
@@ -747,7 +784,7 @@ func (s *Service) AdminRemoveMembership(ctx context.Context, target, merchant, r
 			return err
 		}
 		_, err = s.event(ctx, tx, Event{Action: "membership.removed", EntityType: "user", EntityID: target, MerchantID: merchant, Reason: reason,
-			Summary: fmt.Sprintf("Removed %s from %s", u.Name, shop), Meta: map[string]any{"merchant_id": merchant, "role": role}})
+			Summary: fmt.Sprintf("{actor} removed %s from %s", u.Name, shop), Meta: map[string]any{"merchant_id": merchant, "role": role}})
 		return err
 	})
 }
@@ -781,9 +818,9 @@ func (s *Service) AdminSetRiderAccess(ctx context.Context, target string, enable
 		if _, err := tx.Exec(ctx, `update riders set disabled_at = case when $2 then null else now() end, is_online = is_online and $2 where id = $1`, rid, enabled); err != nil {
 			return err
 		}
-		word := "Removed rider access of"
+		word := "{actor} removed rider access of"
 		if enabled {
-			word = "Restored rider access of"
+			word = "{actor} restored rider access of"
 		}
 		_, err = s.event(ctx, tx, Event{Action: "rider.access_changed", EntityType: "rider", EntityID: rid, Reason: reason,
 			Summary: word + " " + u.Name, Meta: map[string]any{"user_id": target, "enabled": enabled}})
@@ -900,7 +937,7 @@ func (s *Service) AdminSetAdminRole(ctx context.Context, target, role, reason st
 			return err
 		}
 		_, err = s.event(ctx, tx, Event{Action: "admin.role_changed", EntityType: "platform_admin", EntityID: target, Reason: reason,
-			Summary: fmt.Sprintf("%s is now %s (was %s)", u.Name, role, from), Meta: map[string]any{"from": from, "to": role}})
+			Summary: fmt.Sprintf("{actor} made %s %s (was %s)", u.Name, role, from), Meta: map[string]any{"from": from, "to": role}})
 		return err
 	})
 }
@@ -942,7 +979,7 @@ func (s *Service) AdminRemoveAdmin(ctx context.Context, target, reason string) e
 			return err
 		}
 		_, err = s.event(ctx, tx, Event{Action: "admin.removed", EntityType: "platform_admin", EntityID: target, Reason: reason,
-			Summary: fmt.Sprintf("Removed admin access of %s", u.Name), Meta: map[string]any{"role": role}})
+			Summary: fmt.Sprintf("{actor} removed admin access of %s", u.Name), Meta: map[string]any{"role": role}})
 		return err
 	})
 }
