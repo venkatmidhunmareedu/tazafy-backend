@@ -39,6 +39,8 @@ type ShopMember struct {
 type ShopDetail struct {
 	ShopItem
 	Members []ShopMember `json:"members"`
+	// Set on create only: the new owner's phone already had a password, which was left alone.
+	OwnerPasswordKept bool `json:"owner_password_kept,omitempty"`
 }
 
 const shopSelect = `select m.id::text, m.name, m.is_open, m.cod_cap_unknown::text, m.min_order_amount::text,
@@ -166,6 +168,7 @@ func (s *Service) AdminCreateShop(ctx context.Context, ops AccountOps, in Create
 		in.OwnerName, _ = trimLen(in.OwnerName)
 	}
 	var id string
+	var kept bool
 	err = s.tx(ctx, func(tx pgx.Tx) error {
 		ar, err := adminRoleTx(ctx, tx, actorOf(ctx).id)
 		if err != nil || ar == "" {
@@ -186,9 +189,10 @@ func (s *Service) AdminCreateShop(ctx context.Context, ops AccountOps, in Create
 			if _, err := userForUpdate(ctx, tx, owner); err != nil {
 				return err
 			}
-		} else if uid, found, _, err := personByPhone(ctx, tx, in.OwnerPhone); err != nil {
+		} else if uid, found, hasPw, err := personByPhone(ctx, tx, in.OwnerPhone); err != nil {
 			return err
 		} else if found {
+			kept = hasPw
 			if _, err := checkTarget(ctx, tx, uid, true); err != nil {
 				return err
 			}
@@ -215,7 +219,11 @@ func (s *Service) AdminCreateShop(ctx context.Context, ops AccountOps, in Create
 	if err != nil {
 		return nil, err
 	}
-	return s.AdminShop(ctx, id)
+	shop, err := s.AdminShop(ctx, id)
+	if shop != nil {
+		shop.OwnerPasswordKept = kept
+	}
+	return shop, err
 }
 
 type PatchShopIn struct {
