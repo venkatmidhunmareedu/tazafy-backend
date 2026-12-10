@@ -15,14 +15,13 @@ import (
 	"github.com/pressly/goose/v3"
 
 	"github.com/venkatmidhunmareedu/tazafy-backend/internal/db"
-	"github.com/venkatmidhunmareedu/tazafy-backend/internal/qaseed"
 	"github.com/venkatmidhunmareedu/tazafy-backend/migrations"
 	"github.com/venkatmidhunmareedu/tazafy-backend/seed"
 )
 
 func main() {
 	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: migrate up|down|status|roles|seed|seed-qa")
+		fmt.Fprintln(os.Stderr, "usage: migrate up|down|status|roles|seed")
 		os.Exit(2)
 	}
 	url := os.Getenv("DATABASE_OWNER_URL")
@@ -33,12 +32,6 @@ func main() {
 		log.Fatal("DATABASE_OWNER_URL (or DATABASE_URL) is required")
 	}
 	var err error
-	if os.Args[1] == "seed-qa" { // guards the host itself, before any connection
-		if err := qaseed.Run(context.Background(), url, os.Stdout); err != nil {
-			log.Fatal(err)
-		}
-		return
-	}
 	conn, err := sql.Open("pgx", url)
 	if err != nil {
 		log.Fatal(err)

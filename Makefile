@@ -1,6 +1,6 @@
 DB_URL ?= postgres://tazafy:tazafy@localhost:54329/tazafy?sslmode=disable
 
-.PHONY: db-up db-down migrate seed seed-qa test run admin
+.PHONY: db-up db-down migrate seed test run admin
 
 DB_CONTAINER ?= tazafy-backend-db-1
 DB_VOLUME ?= tazafy-backend_tazafy_pgdata
@@ -20,10 +20,6 @@ migrate:
 
 seed:
 	DATABASE_OWNER_URL="$(DB_URL)" go run ./cmd/migrate seed
-
-# Resets the LOCAL dev database to the fixed QA state (see docs/QA_SEED.md). Refuses non-localhost hosts.
-seed-qa:
-	DATABASE_OWNER_URL="$(DB_URL)" go run ./cmd/migrate seed-qa
 
 test:
 	TEST_DATABASE_URL="$(DB_URL)" go test ./...
