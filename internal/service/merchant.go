@@ -421,7 +421,11 @@ func (s *Service) assignLocked(ctx context.Context, tx pgx.Tx, o *orderLock, rid
 		evs = append(evs, realtime.Event{Event: "delivery_updated", RiderUserID: oldUser}) // the rider who lost it
 	}
 	for _, e := range evs {
-		e.MerchantID, e.OrderID, e.OrderNumber, e.DeliveryID, e.CustomerID = o.merchant, o.id, o.number, did, o.customer
+		e.MerchantID, e.OrderID, e.OrderNumber, e.DeliveryID = o.merchant, o.id, o.number, did
+		// The customer gets one copy, from the shop's event; not a second one with the rider who lost the delivery.
+		if oldUser == "" || e.RiderUserID != oldUser {
+			e.CustomerID = o.customer
+		}
 		if err := s.notify(ctx, tx, e); err != nil {
 			return "", err
 		}

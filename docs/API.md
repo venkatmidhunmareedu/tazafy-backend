@@ -30,7 +30,7 @@ type Me = { id: string; phone: string; name: string; is_rider: boolean;
 ## Customer [step 2]
 | Method | Path | Notes |
 |---|---|---|
-| GET | /v1/catalog?merchant_id= | public. `{merchant:{id,name,is_open,min_order_amount}, products: Product[]}` |
+| GET | /v1/catalog?merchant_id= | public. `{merchant:{id,name,is_open,min_order_amount,phone}, products: Product[]}` (`phone` is the shop's 10-digit number or null) |
 | GET | /v1/events?merchant_id= | public SSE stream, Bearer optional. See Realtime |
 | POST | /v1/orders | `{idempotency_key, merchant_id?, customer_name?, address, lat?, lng?, items:[{product_id, quantity}]}` → 201 `PlaceOrderResult` |
 | GET | /v1/orders | `OrderSummary[]` (own) |

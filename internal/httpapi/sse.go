@@ -42,8 +42,7 @@ func customerStream(merchant, user string) translate {
 				return e.Event, struct{}{}, true
 			}
 		case "order_placed", "order_updated", "delivery_updated":
-			// AssignOrder also sends delivery_updated to the rider who lost the delivery; the customer needs only one copy.
-			if user != "" && e.CustomerID == user && (e.Event != "delivery_updated" || e.RiderUserID == "") {
+			if user != "" && e.CustomerID == user {
 				return "order_updated", map[string]string{"order_id": e.OrderID}, true
 			}
 		}

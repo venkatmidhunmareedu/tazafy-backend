@@ -28,6 +28,7 @@ type Catalog struct {
 		Name           string      `json:"name"`
 		IsOpen         bool        `json:"is_open"`
 		MinOrderAmount json.Number `json:"min_order_amount"`
+		Phone          *string     `json:"phone"`
 	} `json:"merchant"`
 	Products   []Product  `json:"products"`
 	Categories []Category `json:"categories"`
@@ -38,9 +39,9 @@ var errMerchantNotFound = fail(http.StatusNotFound, "merchant_not_found", "Shop 
 // Catalog returns the active products of merchantID, or of the earliest merchant when empty.
 func (s *Service) Catalog(ctx context.Context, merchantID string) (*Catalog, error) {
 	var c Catalog
-	err := s.Pool.QueryRow(ctx, `select id, name, is_open, min_order_amount::text from merchants
+	err := s.Pool.QueryRow(ctx, `select id, name, is_open, min_order_amount::text, phone from merchants
 		where $1::uuid is null or id = $1 order by created_at, id limit 1`, nullUUID(merchantID)).
-		Scan(&c.Merchant.ID, &c.Merchant.Name, &c.Merchant.IsOpen, &c.Merchant.MinOrderAmount)
+		Scan(&c.Merchant.ID, &c.Merchant.Name, &c.Merchant.IsOpen, &c.Merchant.MinOrderAmount, &c.Merchant.Phone)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errMerchantNotFound
 	}

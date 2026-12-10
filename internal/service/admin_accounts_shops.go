@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 )
+
+var shopPhoneRe = regexp.MustCompile(`^[6-9][0-9]{9}$`)
 
 var ErrShopExists = fail(409, "shop_exists", "A shop with this name already exists.")
 
@@ -21,6 +24,7 @@ type ShopItem struct {
 	IsOpen         bool        `json:"is_open"`
 	CODCapUnknown  json.Number `json:"cod_cap_unknown"`
 	MinOrderAmount json.Number `json:"min_order_amount"`
+	Phone          *string     `json:"phone"`
 	Owner          *string     `json:"owner"`
 	StaffCount     int         `json:"staff_count"`
 	TodaySales     json.Number `json:"today_sales"`
@@ -43,7 +47,7 @@ type ShopDetail struct {
 	OwnerPasswordKept bool `json:"owner_password_kept,omitempty"`
 }
 
-const shopSelect = `select m.id::text, m.name, m.is_open, m.cod_cap_unknown::text, m.min_order_amount::text,
+const shopSelect = `select m.id::text, m.name, m.is_open, m.cod_cap_unknown::text, m.min_order_amount::text, m.phone,
 	(select u.name from merchant_members mm join users u on u.id = mm.user_id where mm.merchant_id = m.id and mm.role = 'owner' order by mm.created_at limit 1),
 	(select count(*) from merchant_members where merchant_id = m.id),
 	(select coalesce(sum(o.total_amount), 0)::text from orders o join deliveries d on d.order_id = o.id
@@ -53,7 +57,7 @@ const shopSelect = `select m.id::text, m.name, m.is_open, m.cod_cap_unknown::tex
 
 func scanShop(row pgx.Row) (ShopItem, error) {
 	var it ShopItem
-	err := row.Scan(&it.ID, &it.Name, &it.IsOpen, &it.CODCapUnknown, &it.MinOrderAmount, &it.Owner, &it.StaffCount, &it.TodaySales, &it.TodayOrders, &it.CreatedAt)
+	err := row.Scan(&it.ID, &it.Name, &it.IsOpen, &it.CODCapUnknown, &it.MinOrderAmount, &it.Phone, &it.Owner, &it.StaffCount, &it.TodaySales, &it.TodayOrders, &it.CreatedAt)
 	return it, err
 }
 
@@ -231,6 +235,7 @@ type PatchShopIn struct {
 	IsOpen         *bool        `json:"is_open"`
 	CODCapUnknown  *json.Number `json:"cod_cap_unknown"`
 	MinOrderAmount *json.Number `json:"min_order_amount"`
+	Phone          *string      `json:"phone"` // "" clears it
 	Reason         string       `json:"reason"`
 }
 
@@ -254,7 +259,10 @@ func (s *Service) AdminPatchShop(ctx context.Context, id string, in PatchShopIn)
 		}
 		in.Name = &nm
 	}
-	if in.Name == nil && in.IsOpen == nil && cod == nil && minOrder == nil {
+	if in.Phone != nil && *in.Phone != "" && !shopPhoneRe.MatchString(*in.Phone) {
+		return nil, invalid("phone must be a 10-digit mobile number.")
+	}
+	if in.Name == nil && in.IsOpen == nil && cod == nil && minOrder == nil && in.Phone == nil {
 		return nil, invalid("nothing to change.")
 	}
 	err = s.tx(ctx, func(tx pgx.Tx) error {
@@ -268,8 +276,9 @@ func (s *Service) AdminPatchShop(ctx context.Context, id string, in PatchShopIn)
 			return err
 		}
 		if _, err := tx.Exec(ctx, `update merchants set name = coalesce($2, name), is_open = coalesce($3, is_open),
-			cod_cap_unknown = coalesce($4::numeric, cod_cap_unknown), min_order_amount = coalesce($5::numeric, min_order_amount) where id = $1`,
-			id, in.Name, in.IsOpen, cod, minOrder); err != nil {
+			cod_cap_unknown = coalesce($4::numeric, cod_cap_unknown), min_order_amount = coalesce($5::numeric, min_order_amount),
+			phone = case when $6::text is null then phone else nullif($6, '') end where id = $1`,
+			id, in.Name, in.IsOpen, cod, minOrder, in.Phone); err != nil {
 			return err
 		}
 		meta := map[string]any{}
@@ -285,6 +294,9 @@ func (s *Service) AdminPatchShop(ctx context.Context, id string, in PatchShopIn)
 		if minOrder != nil {
 			meta["min_order_amount"] = *minOrder
 		}
+		if in.Phone != nil {
+			meta["phone"] = *in.Phone
+		}
 		_, err := s.event(ctx, tx, Event{Action: "shop.updated", EntityType: "merchant", EntityID: id, MerchantID: id, Reason: reason,
 			Summary: "{actor} updated shop " + before, Meta: meta})
 		return err
@@ -292,6 +304,7 @@ func (s *Service) AdminPatchShop(ctx context.Context, id string, in PatchShopIn)
 	if err != nil {
 		return nil, err
 	}
+	s.catalogChangedNow(ctx, id)
 	return s.AdminShop(ctx, id)
 }
 

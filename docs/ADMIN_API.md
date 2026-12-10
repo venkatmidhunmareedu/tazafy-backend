@@ -24,9 +24,9 @@ Parallel-work notes (file ownership, helpers) are in `ADMIN_API_PARALLEL.md`.
 | `POST /admins` (owner) | `{user_id}` or `{name,phone,password}`, plus `role` |
 | `PATCH /admins/{id}` (owner) | `{role, reason?}` |
 | `DELETE /admins/{id}` (owner) | optional body `{reason}` (stored on `admin.removed`); drops push tokens |
-| `GET /shops`, `GET /shops/{id}` | `{id,name,is_open,cod_cap_unknown,min_order_amount,owner,staff_count,today_sales,today_orders,created_at}`; detail adds `members[]` |
+| `GET /shops`, `GET /shops/{id}` | `{id,name,is_open,cod_cap_unknown,min_order_amount,phone,owner,staff_count,today_sales,today_orders,created_at}`; detail adds `members[]` |
 | `POST /shops` | `{name, owner_user_id \| owner_name+owner_phone+owner_password, cod_cap_unknown?, min_order_amount?, is_open?}` |
-| `PATCH /shops/{id}` | `{name?, is_open?, cod_cap_unknown?, min_order_amount?, reason?}` (reason optional, stored on `shop.updated`) |
+| `PATCH /shops/{id}` | `{name?, is_open?, cod_cap_unknown?, min_order_amount?, phone?, reason?}` (`phone`: 10 digits, `""` clears; shown to customers) (reason optional, stored on `shop.updated`) |
 | `GET /customers/{id}` | `{user_id,name,phone,sign_in,joined_at,blocked,orders,failed_cod,spent,shops:[{merchant_id,shop,trust_level,strikes}],recent_failed[]}` |
 | `POST /customers/{id}/shop-trust` | `{merchant_id, trust_level, reset_strikes?, reason}` |
 | `GET /blocked?scope=platform\|shop` | `{items:[{user_id,name,phone,merchant_id?,shop?,blocked_at,blocked_by,reason}]}` |

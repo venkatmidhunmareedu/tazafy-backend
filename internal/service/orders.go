@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -62,7 +63,6 @@ var (
 	errOpenOrder     = fail(http.StatusConflict, "open_order_exists", "You already have an order waiting for the shop to accept it.")
 	errNoProduct     = fail(http.StatusNotFound, "product_not_found", "An item is not available.")
 	errNoStock       = fail(http.StatusConflict, "out_of_stock", "An item is out of stock.")
-	errCODCap        = fail(http.StatusUnprocessableEntity, "cod_cap_exceeded", "This order is above the cash-on-delivery limit for new customers.")
 	errNotCancelable = fail(http.StatusConflict, "not_cancellable", "This order can no longer be cancelled.")
 )
 
@@ -220,12 +220,12 @@ func (s *Service) placeTx(ctx context.Context, tx pgx.Tx, in PlaceInput) (*Place
 		from unnest($1::uuid[], $2::int[]) as x(id, qty) where p.id = x.id`, idStrs, qtys); err != nil {
 		return nil, err
 	}
-	var total, minOrder string
+	var total, minOrder, codCap string
 	var overCap, belowMin bool
 	if err := tx.QueryRow(ctx, `select sum(p.price * x.qty)::text, sum(p.price * x.qty) > m.cod_cap_unknown,
-			sum(p.price * x.qty) < m.min_order_amount, m.min_order_amount::text
+			sum(p.price * x.qty) < m.min_order_amount, m.min_order_amount::text, m.cod_cap_unknown::text
 		from products p join unnest($1::uuid[], $2::int[]) as x(id, qty) on x.id = p.id, merchants m
-		where m.id = $3 group by m.cod_cap_unknown, m.min_order_amount`, idStrs, qtys, merchantID).Scan(&total, &overCap, &belowMin, &minOrder); err != nil {
+		where m.id = $3 group by m.cod_cap_unknown, m.min_order_amount`, idStrs, qtys, merchantID).Scan(&total, &overCap, &belowMin, &minOrder, &codCap); err != nil {
 		return nil, err
 	}
 	if belowMin {
@@ -234,7 +234,7 @@ func (s *Service) placeTx(ctx context.Context, tx pgx.Tx, in PlaceInput) (*Place
 
 	// 7. Cash cap.
 	if trust == "unknown" && overCap {
-		return nil, errCODCap
+		return nil, fail(http.StatusUnprocessableEntity, "cod_cap_exceeded", "New customers can order up to ₹"+strings.TrimSuffix(codCap, ".00")+" on cash on delivery.")
 	}
 
 	// 8. Order number.
