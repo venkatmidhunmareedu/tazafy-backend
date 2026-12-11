@@ -56,7 +56,7 @@ Caller must be a member of `{mid}` (else 403 `forbidden`). `delivery_code` is NE
 | Method | Path | Body / query | Response |
 |---|---|---|---|
 | GET | /v1/merchant/shops | — | `Shop[]` (the caller's shops) |
-| POST | /v1/merchant/{mid}/orders/{id}/items | `{name, quantity (1-50), unit_price (>0)}` — a text line for the customer's note; only while `placed` (else `invalid_transition`); never touches stock; max 20 | `Order` |
+| POST | /v1/merchant/{mid}/orders/{id}/items | `{name, quantity (1-50), unit_price (>0)}` — a text line for the customer's note; only while `placed`, `accepted` or `packing` (else `invalid_transition`); never touches stock; max 20 | `Order` |
 | PATCH, DELETE | /v1/merchant/{mid}/orders/{id}/items/{line_id} | same body for PATCH; added lines only (a product line is `not_found`) | `Order` |
 | PATCH | /v1/merchant/{mid}/shop | `{is_open?, cod_cap_unknown?, min_order_amount?, lat?, lng?}` (lat and lng together; deliveries are measured from here) | `Shop` (has `lat`, `lng`, null until set) |
 | GET | /v1/merchant/{mid}/orders | `?bucket=new\|preparing\|ready\|out\|done&limit=&before=` | `MerchantOrder[]` |

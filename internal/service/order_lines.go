@@ -36,10 +36,11 @@ func (in *AddedLineInput) validate() error {
 	return nil
 }
 
-// changeLines runs fn on a 'placed' order (the cash amount is fixed once it is accepted), then re-totals and records it.
+// changeLines runs fn on an order that is not yet packed (the cash amount is fixed from 'ready'), then re-totals and
+// records it.
 func (s *Service) changeLines(ctx context.Context, merchant, orderID, action, summary string, fn func(tx pgx.Tx) error) (*MerchantOrder, error) {
 	return s.merchantAction(ctx, merchant, orderID, func(tx pgx.Tx, o *orderLock) error {
-		if o.status != "placed" {
+		if o.status != "placed" && o.status != "accepted" && o.status != "packing" {
 			return errTransition
 		}
 		if err := fn(tx); err != nil {

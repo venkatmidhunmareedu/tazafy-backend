@@ -52,6 +52,16 @@ func TestOrderNote_ShopAddsPricedLinesBeforeAccepting(t *testing.T) {
 	}
 	f.mer("POST", "/orders/"+oid+"/items", add)
 	f.act(oid, "accept", map[string]any{})
+	// still open while the shop packs, closed once the order is ready
+	for _, status := range []string{"accepted", "packing"} {
+		if status == "packing" {
+			f.act(oid, "status", map[string]any{"status": status})
+		}
+		if st, o = f.mer("POST", "/orders/"+oid+"/items", add); st != 200 {
+			t.Fatalf("%s: %d %v", status, st, o)
+		}
+	}
+	f.act(oid, "status", map[string]any{"status": "ready"})
 	st, o = f.mer("POST", "/orders/"+oid+"/items", add)
 	wantErr(t, st, o, 409, "invalid_transition")
 
