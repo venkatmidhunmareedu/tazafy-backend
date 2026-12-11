@@ -64,3 +64,23 @@ func TestDeliveryFee(t *testing.T) {
 		t.Fatalf("fallback: %d %v", st, q)
 	}
 }
+
+func TestShopSetsLocationAndAdminSetsFee(t *testing.T) {
+	f := newShop(t)
+	st, b := f.mer("PATCH", "/shop", map[string]any{"lat": 17.346338})
+	wantErr(t, st, b, 422, "invalid_location")
+	st, b = f.mer("PATCH", "/shop", map[string]any{"lat": 17.346338, "lng": 80.961141})
+	if st != 200 || b["lat"] != 17.346338 {
+		t.Fatalf("%d %v", st, b)
+	}
+	_, admin := f.e.Admin("9000000009", "admin")
+	set := func(maxKm any) (int, map[string]any) {
+		return f.e.Do("PATCH", "/v1/admin/shops/"+f.m, admin, map[string]any{"reason": "new rate", "delivery": map[string]any{
+			"delivery_per_km": 10, "delivery_base_fee": 5, "delivery_free_km": 2, "delivery_max_km": maxKm, "road_factor": 1.3}})
+	}
+	st, b = set(1)
+	wantErr(t, st, b, 422, "validation_failed")
+	if st, b = set(nil); st != 200 || b["delivery_per_km"] != 10.0 || b["delivery_max_km"] != nil || b["lng"] != 80.961141 {
+		t.Fatalf("%d %v", st, b)
+	}
+}

@@ -269,6 +269,8 @@ type AdminOrder struct {
 	ReadyAt       *time.Time        `json:"ready_at"`
 	CancelledAt   *time.Time        `json:"cancelled_at"`
 	Items         []OrderLine       `json:"items"`
+	DeliveryFee   json.Number       `json:"delivery_fee"`
+	DistanceKm    *float64          `json:"delivery_distance_km"`
 	Delivery      *AdminDelivery    `json:"delivery"`
 	Actions       AdminOrderActions `json:"actions"`
 	Timeline      []TimelineEntry   `json:"timeline"`
@@ -287,14 +289,14 @@ func (s *Service) AdminGetOrder(ctx context.Context, orderID string) (*AdminOrde
 			coalesce(d.cod_collected_at is not null, false), o.status, d.status, `+adminStateSQL+`, `+adminSinceSQL+`, `+s.adminStuckSQL()+`, ru.name, o.created_at,
 			o.address, o.delivery_lat, o.delivery_lng, o.cancel_reason, o.accepted_at, o.packing_at, o.ready_at, o.cancelled_at,
 			d.id, d.status, r.id, ru.name, ru.phone, r.is_online, d.failure_reason, d.override_reason, d.cod_amount::text, d.assigned_at,
-			d.accepted_at, d.declined_at, d.picked_up_at, d.arrived_at, d.delivered_at, d.failed_at
+			d.accepted_at, d.declined_at, d.picked_up_at, d.arrived_at, d.delivered_at, d.failed_at, o.delivery_fee::text, o.delivery_distance_km
 		from orders o join merchants m on m.id = o.merchant_id
 		left join deliveries d on d.order_id = o.id left join riders r on r.id = d.rider_id left join users ru on ru.id = r.user_id
 		where o.id = $1`, orderID).Scan(&o.OrderID, &o.OrderNumber, &o.MerchantID, &o.Shop, &o.CustomerID, &o.CustomerName, &o.CustomerPhone, &o.Total,
 		&o.CODCollected, &o.Status, &o.DeliveryStatus, &o.State, &o.StateSince, &o.Stuck, &o.RiderName, &o.CreatedAt,
 		&o.Address, &o.Lat, &o.Lng, &o.CancelReason, &o.AcceptedAt, &o.PackingAt, &o.ReadyAt, &o.CancelledAt,
 		&did, &dstatus, &rid, &rname, &rphone, &online, &d.FailureReason, &d.OverrideReason, &cod, &assigned,
-		&d.AcceptedAt, &d.DeclinedAt, &d.PickedUpAt, &d.ArrivedAt, &d.DeliveredAt, &d.FailedAt)
+		&d.AcceptedAt, &d.DeclinedAt, &d.PickedUpAt, &d.ArrivedAt, &d.DeliveredAt, &d.FailedAt, &o.DeliveryFee, &o.DistanceKm)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errMissing
 	}

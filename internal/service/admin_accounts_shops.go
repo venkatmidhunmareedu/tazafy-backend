@@ -30,6 +30,32 @@ type ShopItem struct {
 	TodaySales     json.Number `json:"today_sales"`
 	TodayOrders    int         `json:"today_orders"`
 	CreatedAt      time.Time   `json:"created_at"`
+	Lat            *float64    `json:"lat"` // set by the shop; the fee is off without it
+	Lng            *float64    `json:"lng"`
+	DeliverySettings
+}
+
+// DeliverySettings price a delivery. PerKm and BaseFee both 0 means free delivery.
+type DeliverySettings struct {
+	PerKm      float64  `json:"delivery_per_km"`
+	BaseFee    float64  `json:"delivery_base_fee"`
+	FreeKm     float64  `json:"delivery_free_km"`
+	MaxKm      *float64 `json:"delivery_max_km"` // null: no limit
+	RoadFactor float64  `json:"road_factor"`
+}
+
+func (d DeliverySettings) validate() error {
+	switch {
+	case d.PerKm < 0 || d.PerKm > 1000 || d.BaseFee < 0 || d.BaseFee > 10000:
+		return invalid("fees must be between 0 and 1000 per km, and 0 and 10000 base.")
+	case d.FreeKm < 0 || d.FreeKm > 100:
+		return invalid("free distance must be 0 to 100 km.")
+	case d.MaxKm != nil && (*d.MaxKm <= d.FreeKm || *d.MaxKm > 500):
+		return invalid("furthest delivery must be more than the free distance, up to 500 km.")
+	case d.RoadFactor < 1 || d.RoadFactor > 5:
+		return invalid("backup multiplier must be 1 to 5.")
+	}
+	return nil
 }
 
 type ShopMember struct {
@@ -53,11 +79,12 @@ const shopSelect = `select m.id::text, m.name, m.is_open, m.cod_cap_unknown::tex
 	(select coalesce(sum(o.total_amount), 0)::text from orders o join deliveries d on d.order_id = o.id
 		where o.merchant_id = m.id and d.status = 'delivered' and d.delivered_at >= ` + todayStartSQL + `),
 	(select count(*) from orders where merchant_id = m.id and created_at >= ` + todayStartSQL + `),
-	m.created_at from merchants m`
+	m.created_at, m.lat, m.lng, m.delivery_per_km, m.delivery_base_fee, m.delivery_free_km, m.delivery_max_km, m.road_factor from merchants m`
 
 func scanShop(row pgx.Row) (ShopItem, error) {
 	var it ShopItem
-	err := row.Scan(&it.ID, &it.Name, &it.IsOpen, &it.CODCapUnknown, &it.MinOrderAmount, &it.Phone, &it.Owner, &it.StaffCount, &it.TodaySales, &it.TodayOrders, &it.CreatedAt)
+	err := row.Scan(&it.ID, &it.Name, &it.IsOpen, &it.CODCapUnknown, &it.MinOrderAmount, &it.Phone, &it.Owner, &it.StaffCount, &it.TodaySales, &it.TodayOrders, &it.CreatedAt,
+		&it.Lat, &it.Lng, &it.PerKm, &it.BaseFee, &it.FreeKm, &it.MaxKm, &it.RoadFactor)
 	return it, err
 }
 
@@ -236,7 +263,9 @@ type PatchShopIn struct {
 	CODCapUnknown  *json.Number `json:"cod_cap_unknown"`
 	MinOrderAmount *json.Number `json:"min_order_amount"`
 	Phone          *string      `json:"phone"` // "" clears it
-	Reason         string       `json:"reason"`
+	// Delivery replaces all delivery settings at once.
+	Delivery *DeliverySettings `json:"delivery"`
+	Reason   string            `json:"reason"`
 }
 
 func (s *Service) AdminPatchShop(ctx context.Context, id string, in PatchShopIn) (*ShopDetail, error) {
@@ -262,8 +291,13 @@ func (s *Service) AdminPatchShop(ctx context.Context, id string, in PatchShopIn)
 	if in.Phone != nil && *in.Phone != "" && !shopPhoneRe.MatchString(*in.Phone) {
 		return nil, invalid("phone must be a 10-digit mobile number.")
 	}
-	if in.Name == nil && in.IsOpen == nil && cod == nil && minOrder == nil && in.Phone == nil {
+	if in.Name == nil && in.IsOpen == nil && cod == nil && minOrder == nil && in.Phone == nil && in.Delivery == nil {
 		return nil, invalid("nothing to change.")
+	}
+	if in.Delivery != nil {
+		if err := in.Delivery.validate(); err != nil {
+			return nil, err
+		}
 	}
 	err = s.tx(ctx, func(tx pgx.Tx) error {
 		if ar, err := adminRoleTx(ctx, tx, actorOf(ctx).id); err != nil || ar == "" {
@@ -282,6 +316,13 @@ func (s *Service) AdminPatchShop(ctx context.Context, id string, in PatchShopIn)
 			return err
 		}
 		meta := map[string]any{}
+		if d := in.Delivery; d != nil {
+			if _, err := tx.Exec(ctx, `update merchants set delivery_per_km = $2, delivery_base_fee = $3, delivery_free_km = $4,
+				delivery_max_km = $5, road_factor = $6 where id = $1`, id, d.PerKm, d.BaseFee, d.FreeKm, d.MaxKm, d.RoadFactor); err != nil {
+				return err
+			}
+			meta["delivery"] = d
+		}
 		if in.Name != nil {
 			meta["name"] = *in.Name
 		}

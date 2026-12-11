@@ -58,7 +58,7 @@ Caller must be a member of `{mid}` (else 403 `forbidden`). `delivery_code` is NE
 | GET | /v1/merchant/shops | — | `Shop[]` (the caller's shops) |
 | POST | /v1/merchant/{mid}/orders/{id}/items | `{name, quantity (1-50), unit_price (>0)}` — a text line for the customer's note; only while `placed` (else `invalid_transition`); never touches stock; max 20 | `Order` |
 | PATCH, DELETE | /v1/merchant/{mid}/orders/{id}/items/{line_id} | same body for PATCH; added lines only (a product line is `not_found`) | `Order` |
-| PATCH | /v1/merchant/{mid}/shop | `{is_open?, cod_cap_unknown?, min_order_amount?}` | `Shop` |
+| PATCH | /v1/merchant/{mid}/shop | `{is_open?, cod_cap_unknown?, min_order_amount?, lat?, lng?}` (lat and lng together; deliveries are measured from here) | `Shop` (has `lat`, `lng`, null until set) |
 | GET | /v1/merchant/{mid}/orders | `?bucket=new\|preparing\|ready\|out\|done&limit=&before=` | `MerchantOrder[]` |
 | GET | /v1/merchant/{mid}/orders/{id} | — | `MerchantOrder` |
 | POST | /v1/merchant/{mid}/orders/{id}/accept | `{trust_customer?: boolean}` | `MerchantOrder` |
@@ -175,3 +175,14 @@ On reconnect the app refetches its lists (no event replay in v1).
 ## Order notes and added items
 
 `POST /v1/orders` takes an optional `note` (max 300 characters, `invalid_note`). An order with a note starts `placed` even for a trusted customer. Order details (customer and merchant) carry `note` (string or null). Each item carries `line_id` and `added`; for an added line `unit` is `""` and `product_id` equals `line_id`. `total` includes added lines.
+
+## Delivery fee and tracking
+| Method | Path | Body | 200 response |
+|---|---|---|---|
+| POST | /v1/delivery-quote | `{lat?, lng?, merchant_id?}` (open, rate limited) | `{enabled, distance_km, fee}` · 422 `location_required`, `out_of_delivery_area` |
+| GET | /v1/orders/{id}/tracking | — | `{active, rider_name?, rider?, route?, eta_minutes?}` |
+| PATCH | /v1/admin/shops/{id} | `{delivery: {delivery_per_km, delivery_base_fee, delivery_free_km, delivery_max_km, road_factor}, reason}` | shop detail, which includes these fields, `lat` and `lng` |
+
+`POST /v1/orders` takes `expected_delivery_fee`; 422 `delivery_fee_changed` if it differs from the server's price.
+
+The order detail for the shop and the admin (`GET /v1/admin/orders/{id}`) carries `delivery_fee` and `delivery_distance_km`.

@@ -45,6 +45,8 @@ var fieldLabels = map[string]string{
 	"accepted_at": "Accepted at", "declined_at": "Declined at", "picked_up_at": "Picked up at", "arrived_at": "Arrived at",
 	"delivered_at": "Delivered at", "failed_at": "Failed at", "cancelled_at": "Cancelled at", "packing_at": "Packing at", "ready_at": "Ready at",
 	"cod_collected_at": "Cash collected at", "created_at": "Created at", "customer_name": "Customer name", "note": "Note", "customer_phone": "Customer phone",
+	"lat": "Shop latitude", "lng": "Shop longitude", "delivery_per_km": "Delivery fee per km", "delivery_base_fee": "Delivery base fee",
+	"delivery_free_km": "Free delivery distance", "delivery_max_km": "Furthest delivery", "road_factor": "Backup multiplier",
 }
 
 func fieldLabel(f string) string {

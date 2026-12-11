@@ -41,9 +41,11 @@ type Shop struct {
 	CODCapUnknown  json.Number `json:"cod_cap_unknown"`
 	MinOrderAmount json.Number `json:"min_order_amount"`
 	Role           string      `json:"role"`
+	Lat            *float64    `json:"lat"` // where deliveries are measured from
+	Lng            *float64    `json:"lng"`
 }
 
-const shopSQL = `select m.id, m.name, m.is_open, m.cod_cap_unknown::text, m.min_order_amount::text, mm.role
+const shopSQL = `select m.id, m.name, m.is_open, m.cod_cap_unknown::text, m.min_order_amount::text, mm.role, m.lat, m.lng
 	from merchant_members mm join merchants m on m.id = mm.merchant_id where mm.user_id = $1`
 
 func (s *Service) Shops(ctx context.Context, user string) ([]Shop, error) {
@@ -55,7 +57,7 @@ func (s *Service) Shops(ctx context.Context, user string) ([]Shop, error) {
 	out := []Shop{}
 	for rows.Next() {
 		var sh Shop
-		if err := rows.Scan(&sh.MerchantID, &sh.Name, &sh.IsOpen, &sh.CODCapUnknown, &sh.MinOrderAmount, &sh.Role); err != nil {
+		if err := rows.Scan(&sh.MerchantID, &sh.Name, &sh.IsOpen, &sh.CODCapUnknown, &sh.MinOrderAmount, &sh.Role, &sh.Lat, &sh.Lng); err != nil {
 			return nil, err
 		}
 		out = append(out, sh)
@@ -77,6 +79,8 @@ type ShopPatch struct {
 	IsOpen         *bool        `json:"is_open"`
 	CODCapUnknown  *json.Number `json:"cod_cap_unknown"`
 	MinOrderAmount *json.Number `json:"min_order_amount"`
+	Lat            *float64     `json:"lat"`
+	Lng            *float64     `json:"lng"`
 }
 
 // money validates an optional amount and returns it as text (nil when absent).
@@ -92,8 +96,11 @@ func money(field string, n *json.Number) (*string, error) {
 }
 
 func (s *Service) PatchShop(ctx context.Context, user, merchant string, in ShopPatch) (*Shop, error) {
-	if in.IsOpen == nil && in.CODCapUnknown == nil && in.MinOrderAmount == nil {
+	if in.IsOpen == nil && in.CODCapUnknown == nil && in.MinOrderAmount == nil && in.Lat == nil && in.Lng == nil {
 		return nil, invalid("Nothing to update.")
+	}
+	if !validPoint(in.Lat, in.Lng) {
+		return nil, errInvalidPoint
 	}
 	cap, err := money("cod_cap_unknown", in.CODCapUnknown)
 	if err != nil {
@@ -105,7 +112,8 @@ func (s *Service) PatchShop(ctx context.Context, user, merchant string, in ShopP
 	}
 	err = s.tx(ctx, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update merchants set is_open = coalesce($2, is_open), cod_cap_unknown = coalesce($3::text::numeric, cod_cap_unknown),
-			min_order_amount = coalesce($4::text::numeric, min_order_amount) where id = $1`, merchant, in.IsOpen, cap, minOrder)
+			min_order_amount = coalesce($4::text::numeric, min_order_amount), lat = coalesce($5, lat), lng = coalesce($6, lng) where id = $1`,
+			merchant, in.IsOpen, cap, minOrder, in.Lat, in.Lng)
 		return err
 	})
 	if err != nil {
@@ -113,7 +121,7 @@ func (s *Service) PatchShop(ctx context.Context, user, merchant string, in ShopP
 	}
 	s.catalogChangedNow(ctx, merchant)
 	var sh Shop
-	err = s.Pool.QueryRow(ctx, shopSQL+` and m.id = $2`, user, merchant).Scan(&sh.MerchantID, &sh.Name, &sh.IsOpen, &sh.CODCapUnknown, &sh.MinOrderAmount, &sh.Role)
+	err = s.Pool.QueryRow(ctx, shopSQL+` and m.id = $2`, user, merchant).Scan(&sh.MerchantID, &sh.Name, &sh.IsOpen, &sh.CODCapUnknown, &sh.MinOrderAmount, &sh.Role, &sh.Lat, &sh.Lng)
 	return &sh, err
 }
 
