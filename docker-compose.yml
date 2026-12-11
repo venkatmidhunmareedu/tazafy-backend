@@ -52,6 +52,11 @@ services:
       CODE_MAX_ATTEMPTS: ${CODE_MAX_ATTEMPTS:-5}
       UPLOAD_DIR: /data/uploads
       PUBLIC_URL: ${PUBLIC_URL:-}
+      # Route service for delivery-fee road distances. Empty: straight line x road factor.
+      OSRM_URL: ${OSRM_URL:-}
+    networks:
+      - default # reaches db
+      - dokploy-network # reaches the route service
     volumes:
       - uploads:/data/uploads
     expose:
@@ -71,3 +76,7 @@ services:
 volumes:
   pgdata:
   uploads:
+
+networks:
+  dokploy-network:
+    external: true
